@@ -10,8 +10,24 @@ export interface CardDef { key: string; name: string; layout: string; faces: Fac
 export interface CardInst { id: string; def: string; face: number }
 export type Layout = { kind: 'stack' } | { kind: 'grid'; w: number; h: number };
 
+/** Non-card table items (Udon's bags, counters, dice and notecards). Cards have no kind. */
+export type ItemKind = 'bag' | 'counter' | 'dice' | 'note';
+/** One d6: `v` is the face toward the decklet's +Z (1-6), `yaw` its turn about that axis. */
+export interface Die { id: string; v: number; yaw: number }
+/** A drawable card: w×h metres; strokes as flat [u0, v0, u1, v1, ...], 0..10000 across the card. */
+export interface Note { w: number; h: number; strokes: number[][] }
+export const DICE_MAX = 8;
+export const NOTE_MIN = 0.03, NOTE_MAX = 1;
+export const NOTE_MAX_STROKES = 256;
+
 export interface Decklet {
   id: string;
+  kind?: ItemKind;
+  /** bag: what it hands out. */
+  bag?: 'counter' | 'dice' | 'note';
+  counter?: number;
+  dice?: Die[];
+  note?: Note;
   /** Card instance ids; [0] is on the +Z side (the top of a tabled stack). */
   cards: string[];
   /** +Z side shows card fronts. */
@@ -45,11 +61,21 @@ export type Op =
   | { t: 'place'; d: string; pos: Vec3; quat: Quat4; tabled: boolean }
   | { t: 'merge'; src: string; dst: string; at: Where }
   | { t: 'tap'; d: string }
-  | { t: 'flipFace'; d: string }
+  | { t: 'flipFace'; d: string; /** A card inside d (e.g. from the preview); default: d's only card. */ card?: string }
   | { t: 'turnOver'; d: string }
   | { t: 'shuffle'; d: string }
   | { t: 'setLayout'; d: string; layout: Layout }
-  | { t: 'clear' };
+  | { t: 'clear' }
+  /** A new item (or bag). Dice get one die with a random face. */
+  | { t: 'spawnItem'; kind: ItemKind; bag?: 'counter' | 'dice' | 'note'; pos: Vec3; quat: Quat4; tabled: boolean; counter?: number; w?: number; h?: number }
+  | { t: 'remove'; d: string }
+  | { t: 'setCounter'; d: string; value: number }
+  /** Move one die into `to`, or into a new dice decklet at pos/quat (created). */
+  | { t: 'moveDie'; from: string; die: string; to?: string; pos?: Vec3; quat?: Quat4 }
+  /** Throw: every die gets a random face and turn; the decklet lands at pos/quat on the table. */
+  | { t: 'roll'; d: string; pos: Vec3; quat: Quat4 }
+  | { t: 'stroke'; d: string; pts: number[] }
+  | { t: 'resizeNote'; d: string; w: number; h: number; pos: Vec3 };
 
 export type Result = { ok: true; created?: string; card?: string } | { ok: false; why: string };
 
@@ -74,6 +100,7 @@ function shuffleInPlace<T>(s: TableState, a: T[]) {
 }
 
 const nextId = (s: TableState, p: string) => `${p}${s.seq++}`;
+const newDie = (s: TableState): Die => ({ id: nextId(s, 'x'), v: 1 + Math.floor(rand(s) * 6), yaw: (rand(s) - 0.5) * 0.6 });
 const FLIP_Y = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 
 function index(d: Decklet, at: Where, forInsert: boolean) {
@@ -100,7 +127,7 @@ export function apply(s: TableState, op: Op): Result {
     }
     case 'draw': {
       const src = get(op.from);
-      if (!src || !src.cards.length) return { ok: false, why: 'no source' };
+      if (!src || src.kind || !src.cards.length) return { ok: false, why: 'no source' };
       const [card] = src.cards.splice(index(src, op.at, false), 1);
       const id = nextId(s, 'd');
       // A drawn card keeps the source's facing: from a face-down deck it comes off face-down.
@@ -124,6 +151,15 @@ export function apply(s: TableState, op: Op): Result {
       const src = get(op.src);
       const dst = get(op.dst);
       if (!src || !dst || src === dst) return { ok: false, why: 'bad merge' };
+      if (src.kind || dst.kind) {
+        if (src.kind !== 'dice' || dst.kind !== 'dice') return { ok: false, why: 'items only merge dice into dice' };
+        const room = DICE_MAX - dst.dice!.length;
+        if (room < src.dice!.length) return { ok: false, why: 'dice full' };
+        dst.dice!.push(...src.dice!);
+        delete s.decklets[src.id];
+        dst.rev++;
+        return { ok: true };
+      }
       const moving = src.faceUp === dst.faceUp ? src.cards : [...src.cards].reverse();
       dst.cards.splice(index(dst, op.at, true), 0, ...moving);
       delete s.decklets[src.id];
@@ -132,14 +168,15 @@ export function apply(s: TableState, op: Op): Result {
     }
     case 'tap': {
       const d = get(op.d);
-      if (!d) return { ok: false, why: 'no decklet' };
+      if (!d || d.kind) return { ok: false, why: 'no card decklet' };
       d.tapped = !d.tapped;
       return { ok: true };
     }
     case 'flipFace': {
       const d = get(op.d);
-      if (!d || d.cards.length !== 1) return { ok: false, why: 'not a single' };
-      const c = s.cards[d.cards[0]];
+      if (!d) return { ok: false, why: 'no decklet' };
+      if (op.card ? !d.cards.includes(op.card) : d.cards.length !== 1) return { ok: false, why: op.card ? 'card not in decklet' : 'not a single' };
+      const c = s.cards[op.card ?? d.cards[0]];
       const faces = s.defs[c.def]?.faces.length ?? 1;
       if (faces < 2) return { ok: false, why: 'single-faced' };
       c.face = (c.face + 1) % faces;
@@ -151,6 +188,8 @@ export function apply(s: TableState, op: Op): Result {
       if (!d) return { ok: false, why: 'no decklet' };
       d.cards.reverse();
       d.faceUp = !d.faceUp;
+      // Dice: the face that was on -Z is now on +Z.
+      d.dice?.forEach(x => { x.v = 7 - x.v; x.yaw = -x.yaw; });
       const q = new THREE.Quaternion(...d.quat).multiply(FLIP_Y);
       d.quat = [q.x, q.y, q.z, q.w];
       d.rev++;
@@ -158,7 +197,7 @@ export function apply(s: TableState, op: Op): Result {
     }
     case 'shuffle': {
       const d = get(op.d);
-      if (!d) return { ok: false, why: 'no decklet' };
+      if (!d || d.kind) return { ok: false, why: 'no card decklet' };
       shuffleInPlace(s, d.cards);
       d.rev++;
       return { ok: true };
@@ -174,6 +213,74 @@ export function apply(s: TableState, op: Op): Result {
       s.cards = {};
       s.decklets = {};
       return { ok: true };
+    case 'spawnItem': {
+      const id = nextId(s, 'd');
+      const d: Decklet = { id, kind: op.kind, cards: [], faceUp: true, tapped: false, layout: { kind: 'stack' }, pos: op.pos, quat: op.quat, tabled: op.tabled, rev: 0 };
+      if (op.kind === 'bag') d.bag = op.bag ?? 'counter';
+      if (op.kind === 'counter') d.counter = op.counter ?? 1;
+      if (op.kind === 'dice') d.dice = [newDie(s)];
+      if (op.kind === 'note') d.note = { w: op.w ?? 0.063, h: op.h ?? 0.088, strokes: [] };
+      s.decklets[id] = d;
+      return { ok: true, created: id };
+    }
+    case 'remove': {
+      const d = get(op.d);
+      if (!d || !d.kind || d.kind === 'bag') return { ok: false, why: 'not a removable item' };
+      delete s.decklets[op.d];
+      return { ok: true };
+    }
+    case 'setCounter': {
+      const d = get(op.d);
+      if (!d || d.kind !== 'counter') return { ok: false, why: 'not a counter' };
+      d.counter = Math.round(op.value);
+      d.rev++;
+      return { ok: true };
+    }
+    case 'moveDie': {
+      const src = get(op.from);
+      const die = src?.dice?.find(x => x.id === op.die);
+      if (!src || !die) return { ok: false, why: 'no such die' };
+      let dst = op.to ? get(op.to) : undefined;
+      if (op.to && (!dst || dst.kind !== 'dice' || dst === src)) return { ok: false, why: 'bad destination' };
+      if (dst && dst.dice!.length >= DICE_MAX) return { ok: false, why: 'dice full' };
+      if (!dst && src.dice!.length === 1) return { ok: false, why: 'already alone' };
+      src.dice = src.dice!.filter(x => x !== die);
+      let created: string | undefined;
+      if (!dst) {
+        created = nextId(s, 'd');
+        dst = { id: created, kind: 'dice', dice: [], cards: [], faceUp: true, tapped: false, layout: { kind: 'stack' }, pos: op.pos ?? [...src.pos], quat: op.quat ?? [...src.quat], tabled: false, rev: 0 };
+        s.decklets[created] = dst;
+      }
+      dst.dice!.push(die);
+      dst.rev++;
+      if (!src.dice!.length) delete s.decklets[src.id]; else src.rev++;
+      return { ok: true, created };
+    }
+    case 'roll': {
+      const d = get(op.d);
+      if (!d || d.kind !== 'dice') return { ok: false, why: 'not dice' };
+      d.dice = d.dice!.map(x => ({ ...x, v: 1 + Math.floor(rand(s) * 6), yaw: (rand(s) - 0.5) * 0.6 }));
+      d.pos = [...op.pos]; d.quat = [...op.quat]; d.tabled = true; d.faceUp = true;
+      d.rev++;
+      return { ok: true };
+    }
+    case 'stroke': {
+      const d = get(op.d);
+      if (!d || d.kind !== 'note') return { ok: false, why: 'not a note' };
+      if (d.note!.strokes.length >= NOTE_MAX_STROKES) return { ok: false, why: 'note full' };
+      if (op.pts.length < 2) return { ok: false, why: 'empty stroke' };
+      d.note!.strokes.push(op.pts.map(v => Math.max(0, Math.min(10000, Math.round(v)))));
+      d.rev++;
+      return { ok: true };
+    }
+    case 'resizeNote': {
+      const d = get(op.d);
+      if (!d || d.kind !== 'note') return { ok: false, why: 'not a note' };
+      const c = (v: number) => Math.max(NOTE_MIN, Math.min(NOTE_MAX, v));
+      d.note!.w = c(op.w); d.note!.h = c(op.h); d.pos = [...op.pos];
+      d.rev++;
+      return { ok: true };
+    }
   }
 }
 

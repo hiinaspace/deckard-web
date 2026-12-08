@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { CARD_H, CARD_T, CARD_W, GRID_DZ, TABLE } from './dims';
+import { CARD_H, CARD_T, CARD_W, GRID_DZ, MAT, TABLE } from './dims';
 import { OneEuro3 } from './filter';
+import { COUNTER_STEP_M, dieSlot, itemExtents, nearestDie } from './items';
 import { HANDS, type HandName, type InputFrame } from './input';
 import { gridHalfExtents, gridHit, gridLayout } from './layout';
-import { apply, visibleCard, type Decklet, type Op, type Result, type TableState, type Where } from './table';
+import { apply, NOTE_MAX, NOTE_MIN, visibleCard, type Decklet, type Op, type Result, type TableState, type Where } from './table';
 import { TUNE, tipOffset } from './tune';
 
 // The interaction core. One `step` per frame runs, in order: input → table space, cursor
@@ -49,7 +50,7 @@ interface Held {
   cq: THREE.Quaternion | null;
   lifted: boolean;
   /** Pinch off a surface (a deck, a spread, the table): the tilt eases in with height above it. */
-  lift: { flat: THREE.Quaternion; n: THREE.Vector3; tip0: THREE.Vector3 } | null;
+  lift: { flat: THREE.Quaternion; n: THREE.Vector3; tip0: THREE.Vector3; aim0: THREE.Quaternion } | null;
 }
 
 function newHeld(d: string, mode: 'pinch' | 'grip', offset: THREE.Matrix4, pending: boolean, now: number, tip: THREE.Vector3): Held {
@@ -102,6 +103,7 @@ export function deckletCells(d: Decklet) {
 }
 
 export function deckletExtents(d: Decklet) {
+  if (d.kind) return itemExtents(d);
   const n = Math.max(d.cards.length, 1);
   if (d.layout.kind === 'grid') return { ...gridHalfExtents(deckletCells(d)), thick: n * GRID_DZ };
   return { hx: CARD_W / 2, hy: CARD_H / 2, thick: n * CARD_T };
@@ -137,6 +139,12 @@ function tabledQuat(q: THREE.Quaternion) {
 export class Interaction {
   hands: Record<HandName, HandRt>;
   session: Session | null = null;
+  /** Counter being set by the other hand's height (Udon: hold it, trigger with the other hand). */
+  counterAdj: { d: string; hold: HandName; adj: HandName; v0: number; dy0: number } | null = null;
+  /** Stroke being drawn on a held notecard: note-local u,v (0..10000) pairs. */
+  stroke: { d: string; hand: HandName; pts: number[]; lastU: number; lastV: number } | null = null;
+  /** A dice decklet was thrown from this pose (the view animates the flight). */
+  onThrow: (d: string, from: Pose) => void = () => {};
   headP = new THREE.Vector3(0, 0.45, 0.45);
   headQ = new THREE.Quaternion();
   onOp: (op: Op, r: Result) => void = () => {};
@@ -168,6 +176,8 @@ export class Interaction {
   /** Clear holds on decklets that no longer exist (after a load or clear). */
   reset() {
     this.session = null;
+    this.counterAdj = null;
+    this.stroke = null;
     for (const h of HANDS) {
       const r = this.hands[h];
       r.held = null; r.hover = null; r.flipPending = null; r.filter.reset();
@@ -187,6 +197,7 @@ export class Interaction {
     for (const name of HANDS) this.presses(this.hands[name], now);
     for (const name of HANDS) this.updateHeld(this.hands[name], now, dt);
     this.updateSession();
+    this.updateItems();
     for (const name of HANDS) this.updateShake(this.hands[name], dt, now);
     for (const name of HANDS) this.updatePreview(this.hands[name], now);
   }
@@ -292,6 +303,8 @@ export class Interaction {
   // ---- gestures ----------------------------------------------------------------------
 
   private releases(h: HandRt, now: number) {
+    if (h.trigUp && this.counterAdj?.adj === h.name) { this.counterAdj = null; this.onEvent('counter set'); return; }
+    if (h.trigUp && this.stroke?.hand === h.name) { this.endStroke(); return; }
     if (h.trigUp) {
       if (h.flipPending) {
         if (now - h.flipPending.t0 < TUNE.clickMs && this.dispatch({ t: 'flipFace', d: h.flipPending.d }).ok) {
@@ -332,13 +345,16 @@ export class Interaction {
         }
       } else if (!h.held && h.hover) {
         const d = this.state.decklets[h.hover.d];
-        if (d && o.held?.d === d.id) this.startSession(h, o, d, now);
+        if (d?.kind === 'bag') { /* bags stay put */ }
+        else if (d && o.held?.d === d.id) { if (!d.kind || d.kind === 'note') this.startSession(h, o, d, now); }
         else if (d) this.grab(h, d, 'grip', now);
       }
     }
+    if (h.trigDown && this.itemPress(h, o, now)) return;
     if (h.trigDown && !h.held && h.hover) {
       const d = this.state.decklets[h.hover.d];
       if (!d) return;
+      if (d.kind) { if (d.kind !== 'bag') this.grab(h, d, 'pinch', now); return; }
       const otherHolds = o.held?.d === d.id;
       if (d.cards.length === 1) {
         if (otherHolds) h.flipPending = { d: d.id, t0: now };
@@ -402,7 +418,7 @@ export class Interaction {
     held.upright = false;
     held.local = this.localToCursor(h.tip, held.cq, poseOf(d));
     const flat = new THREE.Quaternion(...d.quat);
-    held.lift = fromSurface ? { flat, n: Z.clone().applyQuaternion(flat), tip0: h.tip.clone() } : null;
+    held.lift = fromSurface ? { flat, n: Z.clone().applyQuaternion(flat), tip0: h.tip.clone(), aim0: h.aimQ.clone() } : null;
   }
 
   private localToCursor(p: THREE.Vector3, q: THREE.Quaternion, pose: Pose): Pose {
@@ -411,9 +427,9 @@ export class Interaction {
   }
 
   /** Point the card (in world/table space) at `desired`, by moving the hand-relative target. */
-  private setPinchTarget(h: HandRt, desired: THREE.Quaternion) {
+  private setPinchTarget(h: HandRt, desired: THREE.Quaternion, aim = h.aimQ) {
     const held = h.held!;
-    held.tq.copy(h.aimQ).invert().multiply(desired).multiply(held.local!.q.clone().invert());
+    held.tq.copy(aim).invert().multiply(desired).multiply(held.local!.q.clone().invert());
   }
 
   private release(h: HandRt) {
@@ -423,6 +439,17 @@ export class Interaction {
     const d = this.state.decklets[held.d];
     if (!d) return;
     const hv = this.hoverAt(h.tip, d.id);
+    if (this.counterAdj?.d === d.id) this.counterAdj = null;
+    if (this.stroke?.d === d.id) this.stroke = null;
+    const bag = hv && this.state.decklets[hv.d];
+    if (bag?.kind === 'bag' && bag.bag === d.kind) {
+      // Back in its bag: gone.
+      this.dispatch({ t: 'remove', d: d.id });
+      this.haptic(h.name, 0.35, 25);
+      this.onEvent(`${d.kind} returned`);
+      return;
+    }
+    if (d.kind === 'dice' && !hv && !h.touching && h.vel.length() > TUNE.throwSpeed) { this.throwDice(h, d); return; }
     if (hv) {
       const tgt = this.state.decklets[hv.d];
       const at: Where = tgt.layout.kind === 'grid' && hv.cell >= 0 ? hv.cell : tgt.tabled ? 'top' : hv.face;
@@ -509,7 +536,7 @@ export class Interaction {
       if (a >= 1) held.tween = null;
     }
     writePose(d, p, q);
-    if (d.layout.kind === 'stack' && !held.tween) this.matchSeenSideHeld(h, d);
+    if (d.layout.kind === 'stack' && !held.tween && !d.kind) this.matchSeenSideHeld(h, d);
   }
 
   /** Udon's finger emulation: tilt toward the viewer on lifting off, then latch face-on. */
@@ -517,6 +544,11 @@ export class Interaction {
     const held = h.held!;
     const toHead = this.headP.clone().sub(p).normalize();
     const front = (r: THREE.Quaternion) => Z.clone().multiplyScalar(d.faceUp ? 1 : -1).applyQuaternion(r);
+    if (!held.lifted && held.lift) {
+      // The player turned the card face-on themselves during the peel-up: uprighting wins.
+      const ang0 = THREE.MathUtils.radToDeg(front(q).angleTo(toHead));
+      if (ang0 <= TUNE.uprightEnterDeg) { held.lifted = true; held.lift = null; }
+    }
     if (!held.lifted) {
       // Udon's tilt-on-lift: 40° about the axis that turns the front toward the head, whichever
       // way shows more of it (a face-down card shows its back to the far side). Off a surface the
@@ -534,7 +566,9 @@ export class Interaction {
         const rise = Math.abs(h.tip.clone().sub(held.lift.tip0).dot(held.lift.n));
         k = THREE.MathUtils.smoothstep(rise / TUNE.liftTiltRangeM, 0, 1);
       }
-      this.setPinchTarget(h, flat.clone().slerp(tilted, k));
+      // Set relative to the hand as it was at pickup, so turning the wrist still turns the card
+      // on top of the easing (it isn't world-locked while it peels up).
+      this.setPinchTarget(h, flat.clone().slerp(tilted, k), held.lift?.aim0);
       if (k >= 1) { held.lifted = true; held.lift = null; }
       return;
     }
@@ -582,7 +616,7 @@ export class Interaction {
     oh.offset = this.latchOffset(o, d);
     h.held = newHeld(d.id, 'grip', this.latchOffset(h, d), false, now, h.tip);
     const sep0 = this.hands.left.tip.distanceTo(this.hands.right.tip);
-    const grid = d.layout.kind === 'grid';
+    const grid = d.layout.kind === 'grid' || d.kind === 'note';
     this.session = { d: d.id, first: o.name, grid, committed: grid, sep0, ticks: 0, maxSep: 0, firstOffset: oh.offset.clone() };
     this.onEvent(`session start ${d.id} (${d.cards.length} cards, ${d.faceUp ? 'face-up' : 'face-down'}) sep=${this.hands.left.tip.distanceTo(this.hands.right.tip).toFixed(3)}`);
     this.haptic(h.name, 0.3, 20);
@@ -602,7 +636,8 @@ export class Interaction {
       this.haptic(r.name, 0.2, 15);
     }
     r.held.offset = this.latchOffset(r, d);
-    this.dispatch({ t: 'setLayout', d: d.id, layout: d.layout });
+    if (d.kind === 'note') this.dispatch({ t: 'resizeNote', d: d.id, w: d.note!.w, h: d.note!.h, pos: [...d.pos] });
+    else this.dispatch({ t: 'setLayout', d: d.id, layout: d.layout });
     this.haptic(h.name, 0.2, 15);
   }
 
@@ -641,6 +676,18 @@ export class Interaction {
     if (!d) { this.session = null; return; }
     const L = this.hands.left.tip;
     const R = this.hands.right.tip;
+    if (d.kind === 'note') {
+      // Udon's notecard resize: a rectangle between the hands, in the card's own plane.
+      s.q0 ??= new THREE.Quaternion(...d.quat);
+      const x = X.clone().applyQuaternion(s.q0), y = Y.clone().applyQuaternion(s.q0);
+      const span = R.clone().sub(L);
+      const c = (v: number) => Math.max(NOTE_MIN, Math.min(NOTE_MAX, v));
+      d.note!.w = c(Math.abs(span.dot(x)));
+      d.note!.h = c(Math.abs(span.dot(y)));
+      d.rev++;
+      writePose(d, L.clone().add(R).multiplyScalar(0.5), s.q0);
+      return;
+    }
     const sep = L.distanceTo(R);
     s.maxSep = Math.max(s.maxSep, sep);
     const pull = sep - s.sep0;
@@ -699,6 +746,160 @@ export class Interaction {
     d.layout = { kind: 'grid', w: width + CARD_W * 0.5, h: height + CARD_H };
     d.tapped = false;
     writePose(d, mid, q);
+  }
+
+  // ---- items: bags, dice, counters, notecards ---------------------------------------
+
+  /** Trigger presses that belong to items. True when handled (the card logic then stays out). */
+  private itemPress(h: HandRt, o: HandRt, now: number): boolean {
+    const held = o.held && this.state.decklets[o.held.d];
+    // The other hand holds a counter: this trigger sets it by height (Udon), wherever the hand is.
+    if (!h.held && held?.kind === 'counter') {
+      this.counterAdj = { d: held.id, hold: o.name, adj: h.name, v0: held.counter ?? 0, dy0: h.tip.y - o.tip.y };
+      this.haptic(h.name, 0.3, 15);
+      this.onEvent('counter adjust');
+      return true;
+    }
+    // The other hand holds a notecard and this fingertip is on it: draw.
+    if (!h.held && held?.kind === 'note') {
+      const uv = this.noteUV(held, h.tip, 0.02);
+      if (uv) {
+        this.stroke = { d: held.id, hand: h.name, pts: [uv[0], uv[1]], lastU: uv[0], lastV: uv[1] };
+        this.haptic(h.name, 0.2, 10);
+        return true;
+      }
+    }
+    const hv = h.hover && this.state.decklets[h.hover.d];
+    if (!hv) return false;
+    if (hv.kind === 'bag' && !h.held) { this.fromBag(h, hv, now); return true; }
+    if (hv.kind === 'dice') {
+      const l = h.tip.clone().applyMatrix4(deckletMatrix(hv).invert());
+      const i = nearestDie(hv, l.x, l.y);
+      const mine = h.held && this.state.decklets[h.held.d];
+      if (mine?.kind === 'dice' && mine.id !== hv.id) {
+        // Holding dice: pluck the die under the finger into them.
+        if (this.dispatch({ t: 'moveDie', from: hv.id, die: hv.dice![i].id, to: mine.id }).ok) { this.haptic(h.name, 0.35, 20); this.onEvent('die added'); }
+        else this.haptic(h.name, 0.5, 60);
+        return true;
+      }
+      if (!h.held && hv.dice!.length > 1) {
+        // Pluck one die out into its own decklet, in the fingers.
+        const m = deckletMatrix(hv);
+        const sl = dieSlot(i);
+        const p = new THREE.Vector3(sl.x, sl.y, 0).applyMatrix4(m);
+        const r = this.dispatch({ t: 'moveDie', from: hv.id, die: hv.dice![i].id, pos: [p.x, p.y, p.z], quat: [...hv.quat] });
+        if (r.ok && r.created) {
+          const nd = this.state.decklets[r.created];
+          nd.tabled = hv.tabled;
+          this.grab(h, nd, 'pinch', now);
+          this.onEvent('die plucked');
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A fresh item from a bag, straight into the fingers (notes face the player, as in Udon). */
+  private fromBag(h: HandRt, bag: Decklet, now: number) {
+    const kind = bag.bag!;
+    if (Object.values(this.state.decklets).filter(x => x.kind === kind).length >= (kind === 'note' ? 10 : kind === 'counter' ? 20 : 30)) {
+      this.haptic(h.name, 0.5, 60); this.onEvent(`${kind} limit`); return;
+    }
+    const q = kind === 'note' ? facing(h.tip, this.headP) : new THREE.Quaternion().setFromAxisAngle(X, -Math.PI / 2);
+    const r = this.dispatch({ t: 'spawnItem', kind, pos: [h.tip.x, h.tip.y + 0.01, h.tip.z], quat: [q.x, q.y, q.z, q.w], tabled: false });
+    if (!r.ok || !r.created) return;
+    const d = this.state.decklets[r.created];
+    h.held = newHeld(d.id, 'pinch', new THREE.Matrix4(), false, now, h.tip);
+    this.attachPinch(h, d, false);
+    h.held.lifted = true; // no tilt: it is already where it should be
+    this.haptic(h.name, 0.35, 20);
+    this.onEvent(`${kind} from bag`);
+  }
+
+  /**
+   * Udon's dice throw: the release velocity's direction (not its speed) picks a line across the
+   * middle half of the mat; the dice land somewhere 15-85% along it. The faces are chosen by the
+   * roll op; the view animates the flight.
+   */
+  private throwDice(h: HandRt, d: Decklet) {
+    const from = poseOf(d);
+    const dir = new THREE.Vector2(h.vel.x, h.vel.z);
+    const o = new THREE.Vector2(d.pos[0], d.pos[2]);
+    const hw = MAT.w * 0.25, hd = MAT.d * 0.25;
+    let target: THREE.Vector2 | null = null;
+    if (dir.lengthSq() > 1e-6) {
+      dir.normalize();
+      // Slab intersection of the ray with the middle rectangle.
+      let t0 = -Infinity, t1 = Infinity;
+      for (const [oc, dc, lim] of [[o.x, dir.x, hw], [o.y, dir.y, hd]] as const) {
+        if (Math.abs(dc) < 1e-9) { if (Math.abs(oc) > lim) { t0 = Infinity; } continue; }
+        const a = (-lim - oc) / dc, b = (lim - oc) / dc;
+        t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b));
+      }
+      if (t1 > Math.max(t0, 0)) {
+        const a = Math.max(t0, 0);
+        const f = 0.15 + Math.random() * 0.7;
+        target = o.clone().addScaledVector(dir, a + (t1 - a) * f);
+      }
+    }
+    target ??= new THREE.Vector2((Math.random() - 0.5) * 2 * hw, (Math.random() - 0.5) * 2 * hd);
+    const q = new THREE.Quaternion().setFromAxisAngle(Y, Math.random() * Math.PI * 2).multiply(new THREE.Quaternion().setFromAxisAngle(X, -Math.PI / 2));
+    if (!this.dispatch({ t: 'roll', d: d.id, pos: [target.x, 0.0002, target.y], quat: [q.x, q.y, q.z, q.w] }).ok) return;
+    this.onThrow(d.id, from);
+    this.haptic(h.name, 0.5, 40);
+    this.onEvent(`dice thrown: ${d.dice!.map(x => x.v).join(' ')}`);
+  }
+
+  /** Note-local u,v (0..10000) under a fingertip within `reach` of the card's plane, or null. */
+  noteUV(d: Decklet, tip: THREE.Vector3, reach: number): [number, number] | null {
+    const l = tip.clone().applyMatrix4(deckletMatrix(d).invert());
+    const { w, h } = d.note!;
+    if (Math.abs(l.x) > w / 2 + 0.005 || Math.abs(l.y) > h / 2 + 0.005 || Math.abs(l.z) > reach) return null;
+    // Strokes are drawn on the front; a face-down note's front is its -Z side, mirrored in x.
+    const u = (d.faceUp ? l.x : -l.x) / w + 0.5;
+    const v = 0.5 - l.y / h;
+    return [Math.round(Math.max(0, Math.min(1, u)) * 10000), Math.round(Math.max(0, Math.min(1, v)) * 10000)];
+  }
+
+  private endStroke() {
+    const st = this.stroke!;
+    this.stroke = null;
+    let pts = st.pts;
+    // Udon keeps at most 128 points per stroke, evenly picked.
+    const n = pts.length / 2;
+    if (n > 128) {
+      const out: number[] = [];
+      for (let i = 0; i < 128; i++) { const k = Math.round(i * (n - 1) / 127); out.push(pts[2 * k], pts[2 * k + 1]); }
+      pts = out;
+    }
+    if (pts.length === 2) pts = [pts[0], pts[1], pts[0] + 1, pts[1]]; // a dot
+    if (this.dispatch({ t: 'stroke', d: st.d, pts }).ok) this.onEvent('stroke');
+  }
+
+  private updateItems() {
+    const ca = this.counterAdj;
+    if (ca) {
+      const d = this.state.decklets[ca.d];
+      if (!d || this.hands[ca.hold].held?.d !== ca.d) this.counterAdj = null;
+      else {
+        const dy = this.hands[ca.adj].tip.y - this.hands[ca.hold].tip.y - ca.dy0;
+        const v = ca.v0 + Math.trunc(dy / COUNTER_STEP_M);
+        if (v !== d.counter) {
+          this.dispatch({ t: 'setCounter', d: d.id, value: v });
+          this.haptic(ca.hold, 0.6, 30);
+        }
+      }
+    }
+    const st = this.stroke;
+    if (st) {
+      const d = this.state.decklets[st.d];
+      if (!d || !this.hands[st.hand].trig) { this.stroke = null; return; }
+      const uv = this.noteUV(d, this.hands[st.hand].tip, 0.04);
+      if (uv && Math.hypot((uv[0] - st.lastU) * d.note!.w, (uv[1] - st.lastV) * d.note!.h) > 10000 * 0.001) {
+        st.pts.push(uv[0], uv[1]); st.lastU = uv[0]; st.lastV = uv[1];
+      }
+    }
   }
 
   // ---- shake to shuffle --------------------------------------------------------------

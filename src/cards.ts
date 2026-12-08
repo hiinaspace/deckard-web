@@ -193,6 +193,30 @@ async function fetchImage(url: string): Promise<{ img: ImageBitmap; cached: bool
 
 /** Mip LOD bias for card faces (negative = sharper); shared by every card material. */
 export const cardBias = { value: TUNE.texBias };
+/** 1: supersample card faces with 4 taps per pixel; 0: one biased tap. */
+export const cardSS = { value: 1 };
+
+// Ben Golus's "sharper mipmapping": four taps on a rotated grid inside the pixel's footprint
+// (from the UV derivatives), each one mip sharper, averaged. Sharper than one trilinear tap
+// without as much shimmer as a plain negative bias. The taps cover the pixel between them, so
+// they sample one level sharper than the Sharpness setting (cardBias) asks of a single tap.
+// Measured on desktop (tests/sharpness.spec.ts, held card at ~9:1 minification): 1 tap at -1
+// scores edge 16.9 / shimmer 3.3; 4 taps at -2 score 14.0 / 2.9; no bias 11.2 / 2.6.
+const CARD_SAMPLE = `
+uniform float cardBias;
+uniform float cardSS;
+vec4 cardSample( sampler2D tex, vec2 uv ) {
+  if ( cardSS < 0.5 ) return texture( tex, uv, cardBias );
+  vec2 dx = dFdx( uv ), dy = dFdy( uv );
+  vec2 o = vec2( 0.125, 0.375 );
+  float b = cardBias - 1.0;
+  vec4 c = texture( tex, uv + o.x * dx + o.y * dy, b );
+  c += texture( tex, uv - o.x * dx - o.y * dy, b );
+  c += texture( tex, uv + o.y * dx - o.x * dy, b );
+  c += texture( tex, uv - o.y * dx + o.x * dy, b );
+  return c * 0.25;
+}
+`;
 
 export class Textures {
   readonly back: THREE.Texture;
@@ -288,10 +312,11 @@ export class Textures {
       // The bias is one shared uniform, so the Sharpness setting changes every card live.
       m.onBeforeCompile = sh => {
         sh.uniforms.cardBias = cardBias;
-        sh.fragmentShader = 'uniform float cardBias;\n' + sh.fragmentShader.replace('#include <map_fragment>',
-          THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', 'texture2D( map, vMapUv, cardBias )'));
+        sh.uniforms.cardSS = cardSS;
+        sh.fragmentShader = CARD_SAMPLE + sh.fragmentShader.replace('#include <map_fragment>',
+          THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', 'cardSample( map, vMapUv )'));
       };
-      m.customProgramCacheKey = () => 'card-bias-uniform';
+      m.customProgramCacheKey = () => 'card-ss-uniform';
       this.mats.set(t, m);
     }
     return m;

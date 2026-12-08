@@ -12,7 +12,7 @@ async function boot(page: Page) {
   await page.waitForFunction(() => '__deckard' in window);
   await page.evaluate(() => (window as any).__deckard.loadFixture());
   return {
-    hand: (n: 'left' | 'right', s: { tip?: V3; trigger?: boolean; grip?: boolean; roll?: number; gripPitch?: number }) =>
+    hand: (n: 'left' | 'right', s: { tip?: V3; trigger?: boolean; grip?: boolean; roll?: number; pitch?: number; gripPitch?: number }) =>
       page.evaluate(([n, s]) => (window as any).__deckard.hand(n, s), [n, s] as const),
     frames: (k: number): Promise<S> => page.evaluate(k => (window as any).__deckard.frames(k), k),
     cellPos: (id: string, i = -1): Promise<V3> => page.evaluate(([id, i]) => (window as any).__deckard.cellPos(id, i), [id, i] as const),
@@ -419,4 +419,47 @@ test('a spread stays in the plane the deck was held in, not turned to face the c
   const after = await page.evaluate(id => (window as any).__deckard.axes(id), id) as { z: V3 };
   const dot = before.z[0] * after.z[0] + before.z[1] * after.z[1] + before.z[2] * after.z[2];
   expect(dot).toBeGreaterThan(0.95);
+});
+
+test('turning a card face-on during the peel-up latches it upright, not left at an odd angle', async ({ page }) => {
+  const t = await boot(page);
+  const ax = () => page.evaluate(() => (window as any).__deckard.heldAxes('right'));
+  await t.hand('right', { tip: [PILE[0], 0.03, PILE[2]] }); await t.frames(40);
+  await t.hand('right', { trigger: true }); await t.frames(5);
+  // Lift only 3 cm (inside the 8 cm ease), then turn the wrist toward the face.
+  await t.hand('right', { tip: [PILE[0], 0.06, PILE[2]] }); await t.frames(20);
+  for (const pitch of [10, 20]) { await t.hand('right', { pitch }); await t.frames(8); }
+  // Still inside the ease (the card has risen ~6 cm of 8), but turned toward the face: latched.
+  expect((await ax()).upright).toBe(true);
+  for (const pitch of [30, 40]) { await t.hand('right', { pitch }); await t.frames(8); }
+  await t.frames(60);
+  const r = await ax();
+  expect(r.upright).toBe(true);
+  const head = r.head as V3;
+  const s = await t.frames(1);
+  const p = held(s, 'right')!.pos;
+  const v = [head[0] - p[0], head[1] - p[1], head[2] - p[2]];
+  const len = Math.hypot(...v);
+  const dot = (r.front[0] * v[0] + r.front[1] * v[1] + r.front[2] * v[2]) / len;
+  // Within the latch zone; the wrist kept turning ~10° after it latched, which turns the card too.
+  expect(dot).toBeGreaterThan(Math.cos(25 * Math.PI / 180));
+});
+
+test('the preview of a double-faced card has a Transform button the other hand presses by pointing', async ({ page }) => {
+  const t = await boot(page);
+  // The pile's top card is the double-faced fixture (Moonlit Ward // Howling Warden).
+  await t.hand('right', { tip: [PILE[0], 0.03, PILE[2]] });
+  await t.hand('left', { tip: [-0.5, 0.3, 0.4] });
+  let s = await t.frames(60);
+  expect(s.previews.some(p => p.hand === 'right')).toBe(true);
+  const btn = await page.evaluate(() => (window as any).__deckard.transformButton('right')) as V3 | null;
+  expect(btn).not.toBeNull();
+  const faces0 = pile(s).faces[0];
+  // Left fingertip 10 cm toward the viewer from the button, pointing (-Z) at it.
+  await t.hand('left', { tip: [btn![0], btn![1], btn![2] + 0.1] }); s = await t.frames(40);
+  await t.hand('left', { trigger: true }); s = await t.frames(3);
+  await t.hand('left', { trigger: false }); s = await t.frames(3);
+  expect(pile(s).faces[0]).toBe(1 - faces0);
+  expect(pile(s).n).toBe(8); // nothing drawn by that trigger
+  expect(s.hands.left.held).toBeNull();
 });

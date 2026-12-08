@@ -15,6 +15,8 @@ export const TUNE = {
   /** A committed spread collapses back to a stack when the hands come this close. */
   collapseM: 0.14, // fingertips; two controllers can't get much closer than ~10 cm
   /** Pinch (Udon): tilt toward the viewer on lifting off, upright latch window, rotation filter per 90 Hz frame. */
+  /** Release speed (m/s) above which held dice let go in the air are thrown. */
+  throwSpeed: 0.6,
   liftTiltDeg: 40,
   /** Height above the surface over which a pinched card eases from flat to the full tilt. */
   liftTiltRangeM: 0.08,

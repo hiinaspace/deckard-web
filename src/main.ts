@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { floorMaterial } from './surfaces';
+import { QuadPreview } from './xrlayer';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { cardBias, fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
+import { cardBias, cardSS, fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
 import { MAT, setCardScale } from './dims';
 import { FlatInput } from './flat';
-import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend } from './input';
+import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend, type InputFrame } from './input';
 import { deckletCells, deckletMatrix, Interaction, TABLE_BASE_Q } from './interaction';
 import { GRID_DZ } from './dims';
 import { emptyTable, type CardDef, type Op, type TableState } from './table';
@@ -92,8 +93,9 @@ debug.enabled = params.has('debug');
 
 // Per-browser settings that aren't sizes.
 const SETTINGS_KEY = 'deckard-web:settings:v1';
-const settings: { sound: boolean; vrScale: number; texBias: number; foveation: number } = { sound: true, vrScale: 1, texBias: TUNE.texBias, foveation: 0, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
+const settings: { sound: boolean; vrScale: number; texBias: number; foveation: number; ss: boolean; quad: boolean } = { sound: true, vrScale: 1, texBias: TUNE.texBias, foveation: 0, ss: true, quad: true, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
 cardBias.value = settings.texBias;
+cardSS.value = settings.ss ? 1 : 0;
 const saveSettings = () => { if (!TEST) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); sound.enabled = settings.sound; };
 
 const sound = new Sound();
@@ -102,8 +104,10 @@ sound.enabled = settings.sound;
 for (const ev of ['pointerdown', 'keydown'] as const) addEventListener(ev, () => sound.unlock());
 const worldAt = (p: ArrayLike<number> | THREE.Vector3) => (p instanceof THREE.Vector3 ? p.clone() : new THREE.Vector3(p[0], p[1], p[2])).applyMatrix4(tableRoot.matrixWorld);
 const handsMid = () => ix.hands.left.tip.clone().add(ix.hands.right.tip).multiplyScalar(0.5);
-const OP_SOUND: Partial<Record<Op['t'], SoundKind>> = { draw: 'draw', merge: 'merge', tap: 'tap', flipFace: 'flip', turnOver: 'flip', shuffle: 'shuffle' };
+const OP_SOUND: Partial<Record<Op['t'], SoundKind>> = { draw: 'draw', merge: 'merge', tap: 'tap', flipFace: 'flip', turnOver: 'flip', shuffle: 'shuffle', spawnItem: 'draw', remove: 'merge', moveDie: 'tap', setCounter: 'click', roll: 'dice' };
 function opSound(op: Op) {
+  if (op.t === 'spawnItem' && op.kind === 'bag') return;
+  if (op.t === 'roll') { sound.play('dice', worldAt(op.pos)); return; }
   if (op.t === 'place') { if (op.tabled) sound.play('place', worldAt(op.pos)); return; }
   const kind = OP_SOUND[op.t];
   if (!kind) return;
@@ -131,7 +135,7 @@ const menu = new WristMenu([
   {
     label: () => (clearIsArmed() ? 'Press again to clear' : 'Clear table'),
     act: () => {
-      if (clearIsArmed()) { clearArmed = -1; newTable(); status('Empty table.'); } else clearArmed = clock;
+      if (clearIsArmed()) { clearArmed = -1; newTable(); if (!TEST) spawnKit(); status('Empty table.'); } else clearArmed = clock;
       menu.refresh();
     },
   },
@@ -146,6 +150,17 @@ const menu = new WristMenu([
       cardBias.value = settings.texBias;
       saveSettings(); menu.refresh();
     },
+  },
+  {
+    // Preview drawn as a WebXR quad layer (sharper: the compositor samples it directly) or a mesh.
+    label: () => `Preview: ${!QuadPreview.available() ? 'mesh (no layers)' : settings.quad ? 'layer' : 'mesh'}`,
+    act: () => { settings.quad = !settings.quad; quad.enabled = settings.quad; saveSettings(); menu.refresh(); },
+    dim: () => !QuadPreview.available(),
+  },
+  {
+    // Card filtering: 4 supersampled taps per pixel, or 1 (for A/B in the headset).
+    label: () => `Card filter ${settings.ss ? '4×' : '1×'}`,
+    act: () => { settings.ss = !settings.ss; cardSS.value = settings.ss ? 1 : 0; saveSettings(); menu.refresh(); },
   },
   {
     // Fixed foveation (lower resolution toward the lens edges); applies live if the browser has it.
@@ -190,6 +205,7 @@ ix.onOp = (op, r) => {
 const eventLog: LogEntry[] = [];
 function logEvent(msg: string) { eventSound(msg); eventLog.push({ t: clock, msg }); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); }
 ix.onEvent = logEvent;
+ix.onThrow = (id, from) => view.throwFrom(id, from);
 menu.onEvent = logEvent;
 
 function setState(s: TableState) {
@@ -210,11 +226,28 @@ function newTable() {
   localStorage.removeItem(SAVE_KEY);
 }
 
+/**
+ * Udon's kit: bags of counters, dice and notecards on the right of the table, and a life
+ * counter at 20 by the player's left. Added to new and loaded tables (and to restored ones that
+ * predate it); the test fixture leaves it out unless a test asks.
+ */
+function spawnKit() {
+  const flat = tabledQ();
+  if (!Object.values(state.decklets).some(d => d.kind === 'bag')) {
+    (['counter', 'dice', 'note'] as const).forEach((bag, i) =>
+      ix.dispatch({ t: 'spawnItem', kind: 'bag', bag, pos: [MAT.w / 2 + 0.1, 0.0002, -0.1 + i * 0.085], quat: flat, tabled: true }));
+  }
+  if (!Object.values(state.decklets).some(d => d.kind === 'counter')) {
+    ix.dispatch({ t: 'spawnItem', kind: 'counter', counter: 20, pos: [-MAT.w / 2 - 0.07, 0.0002, 0.12], quat: flat, tabled: true });
+  }
+}
+
 function loadFixture() {
   newTable();
   const fx = fixtureDecks();
   spawnDeck(fx.defs, fx.library, MAT.w / 2 - 0.08, false, true);
   spawnDeck([], fx.pile, -MAT.w / 2 + 0.08, true, false);
+  if (!TEST) spawnKit();
   status('Loaded the offline fixture: a face-down library (right) and a face-up pile (left).');
 }
 
@@ -225,6 +258,7 @@ async function loadDeck(text: string) {
     const { defs, deck, missing } = await resolveDeck(lines, status);
     if (!deck.length) { status(`Nothing found. Missing: ${missing.join(', ')}`); return; }
     newTable();
+    spawnKit();
     spawnDeck(defs, deck, MAT.w / 2 - 0.08, false, true);
     status(`Loaded ${deck.length} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}. Library is face-down on the right.`);
   } catch (error) {
@@ -235,7 +269,7 @@ async function loadDeck(text: string) {
 function restore() {
   try {
     const s = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as TableState | null;
-    if (s?.v === 1 && Object.keys(s.decklets).length) { setState(s); status('Restored the last table from this browser.'); return true; }
+    if (s?.v === 1 && Object.keys(s.decklets).length) { setState(s); spawnKit(); status('Restored the last table from this browser.'); return true; }
   } catch { /* ignore */ }
   return false;
 }
@@ -249,7 +283,7 @@ document.getElementById('load')!.addEventListener('click', () => {
   void loadDeck(deckText.value);
 });
 document.getElementById('fixture')!.addEventListener('click', loadFixture);
-document.getElementById('clear')!.addEventListener('click', () => { newTable(); status('Empty table.'); });
+document.getElementById('clear')!.addEventListener('click', () => { newTable(); if (!TEST) spawnKit(); status('Empty table.'); });
 document.getElementById('hide')!.addEventListener('click', () => document.getElementById('panel')!.classList.toggle('collapsed'));
 const activeEl = document.getElementById('active')!;
 
@@ -306,7 +340,7 @@ async function setupVR() {
   vrButton.textContent = 'Enter VR';
   vrButton.addEventListener('click', async () => {
     sound.unlock();
-    const session = await navigator.xr!.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
+    const session = await navigator.xr!.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking', 'layers'] });
     sessionScale = settings.vrScale;
     renderer.xr.setFramebufferScaleFactor(sessionScale);
     await renderer.xr.setSession(session);
@@ -314,8 +348,8 @@ async function setupVR() {
     renderer.xr.setFoveation(settings.foveation);
     const native = XRWebGLLayer.getNativeFramebufferScaleFactor?.(session);
     const vp = renderer.xr.getCamera().cameras[0]?.viewport;
-    logEvent(`xr scale ${sessionScale}× foveation ${renderer.xr.getFoveation() ?? 'n/a'} (native ${native?.toFixed(2) ?? '?'})${vp ? ` eye ${vp.z}x${vp.w}` : ''}`);
-    session.addEventListener('end', () => { ix.reset(); logEvent('xr session end'); });
+    logEvent(`xr scale ${sessionScale}× foveation ${renderer.xr.getFoveation() ?? 'n/a'} layers ${session.enabledFeatures?.includes('layers') ? 'on' : 'off'}${QuadPreview.available() ? ' quad-api' : ''} (native ${native?.toFixed(2) ?? '?'})${vp ? ` eye ${vp.z}x${vp.w}` : ''}`);
+    session.addEventListener('end', () => { ix.reset(); quad.reset(); logEvent('xr session end'); });
     // On the Steam Frame, taking the headset off and on can leave a blank world with no way back
     // to the page. Log visibility so we can see what the runtime does.
     session.addEventListener('visibilitychange', () => { logEvent(`xr visibility ${session.visibilityState}`); });
@@ -356,9 +390,39 @@ function maybeRecenter(now: number) {
 
 let last = performance.now();
 let clock = 0;
+// Preview Transform button: the other hand points its ray at it and pulls the trigger. That
+// trigger press belongs to the button until released, so it never also draws a card.
+const btnPrev: Record<HandName, boolean> = { left: false, right: false };
+const btnCaptured: Record<HandName, boolean> = { left: false, right: false };
+function previewButtons(input: InputFrame): InputFrame {
+  let masked: InputFrame | null = null;
+  for (const n of HANDS) {
+    const h = ix.hands[n];
+    const trig = input.hands[n].trigger;
+    const down = trig && !btnPrev[n];
+    btnPrev[n] = trig;
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(h.aimQ);
+    const hit = h.tracked && !h.held && !btnCaptured[n] ? hands.buttonHit(h.tip, dir, n) : null;
+    hands.setPointer(n, hit ? h.tip : null, hit?.point, hit?.hand);
+    if (down && hit) {
+      btnCaptured[n] = true;
+      if (ix.dispatch({ t: 'flipFace', d: hit.d, card: hit.card }).ok) {
+        backend().haptic(n, 0.6, 30);
+        logEvent(`transform ${hit.card}`);
+      }
+    }
+    if (!trig) btnCaptured[n] = false;
+    if (btnCaptured[n]) {
+      masked ??= { ...input, hands: { ...input.hands } };
+      masked.hands[n] = { ...input.hands[n], trigger: false };
+    }
+  }
+  return masked ?? input;
+}
+
 function step(dt: number, frame?: XRFrame) {
   clock += dt * 1000;
-  const input = menu.step(backend().read(frame), ix, dt);
+  const input = previewButtons(menu.step(backend().read(frame), ix, dt));
   ix.step(input, dt, clock);
   if (clearArmed >= 0 && !clearIsArmed()) { clearArmed = -1; menu.refresh(); }
   maybeRecenter(clock);
@@ -369,12 +433,18 @@ function step(dt: number, frame?: XRFrame) {
 }
 
 let fps = 0;
+const quad = new QuadPreview(renderer);
+quad.enabled = settings.quad;
+quad.onEvent = msg => logEvent(msg);
 renderer.setAnimationLoop((t, frame) => {
   const raw = (t - last) / 1000;
   if (raw > 0) fps = fps ? fps * 0.95 + 0.05 / raw : 1 / raw;
   const dt = Math.min(0.05, Math.max(0, raw));
   last = t;
   if (!TEST) step(dt, frame);
+  hands.layersActive = quad.active;
+  tableRoot.updateMatrixWorld();
+  quad.update(frame, hands.layerItems(tableRoot.matrixWorld));
   renderer.render(scene, camera);
 });
 
@@ -395,7 +465,7 @@ function summary() {
   };
 }
 
-interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?: boolean; menu?: boolean; roll?: number; yaw?: number; /** Grip pitched up the handle vs. aim, like Index-style controllers (deg). */ gripPitch?: number }
+interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?: boolean; menu?: boolean; roll?: number; yaw?: number; /** Hand pitched up about its X (deg; +: pointing up, palm toward you). */ pitch?: number; /** Grip pitched up the handle vs. aim, like Index-style controllers (deg). */ gripPitch?: number }
 (window as unknown as { __deckard: unknown }).__deckard = {
   loadFixture,
   summary,
@@ -406,7 +476,7 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     h.tracked = true;
     if (s.trigger !== undefined) h.trigger = s.trigger;
     if (s.grip !== undefined) h.grip = s.grip;
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, THREE.MathUtils.degToRad(s.yaw ?? 0), THREE.MathUtils.degToRad(s.roll ?? 0), 'YXZ'));
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(s.pitch ?? 0), THREE.MathUtils.degToRad(s.yaw ?? 0), THREE.MathUtils.degToRad(s.roll ?? 0), 'YXZ'));
     q.premultiply(tableRoot.quaternion);
     if (s.menu !== undefined) h.menu = s.menu;
     h.aimQuat.copy(q);
@@ -447,6 +517,11 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   loadDecklist: (text?: string) => loadDeck(text ?? deckText.value),
   tune: TUNE,
   cardBias: () => cardBias.value,
+  kit: () => spawnKit(),
+  items: () => Object.values(state.decklets).filter(d => d.kind).map(d => ({ id: d.id, kind: d.kind, bag: d.bag, counter: d.counter, dice: d.dice?.map(x => x.v), strokes: d.note?.strokes.length, w: d.note?.w, h: d.note?.h, pos: d.pos, tabled: d.tabled, heldBy: ix.heldBy(d.id) })),
+  stroke: () => ix.stroke,
+  transformButton: (hand: HandName) => hands.buttonPos(hand)?.toArray() ?? null,
+  setCardFilter(ss: boolean, bias: number) { cardSS.value = ss ? 1 : 0; cardBias.value = bias; },
   /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */
   heldAxes(name: HandName) {
     const d = state.decklets[ix.hands[name].held?.d ?? ''];
@@ -454,7 +529,7 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     const q = new THREE.Quaternion(...d.quat);
     const h = ix.hands[name];
     const fwd = (q: THREE.Quaternion) => new THREE.Vector3(0, 0, -1).applyQuaternion(q).toArray().map(v => Math.round(v * 100) / 100);
-    return { front: new THREE.Vector3(0, 0, d.faceUp ? 1 : -1).applyQuaternion(q).toArray(), faceUp: d.faceUp, normal: new THREE.Vector3(0, 0, 1).applyQuaternion(q).toArray(), up: new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray(), gripFwd: fwd(h.gripQ), aimFwd: fwd(h.aimQ), upright: !!ix.hands[name].held?.upright };
+    return { head: ix.headP.toArray(), front: new THREE.Vector3(0, 0, d.faceUp ? 1 : -1).applyQuaternion(q).toArray(), faceUp: d.faceUp, normal: new THREE.Vector3(0, 0, 1).applyQuaternion(q).toArray(), up: new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray(), gripFwd: fwd(h.gripQ), aimFwd: fwd(h.aimQ), upright: !!ix.hands[name].held?.upright };
   },
   /** A decklet's local axes in table space. */
   axes(id: string) {

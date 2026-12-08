@@ -69,3 +69,46 @@ test('hand fan', async ({ page }) => {
   await hand('right', { tip: [0.25, 0.1, 0.25] as V3 }); await frames(40);
   await page.screenshot({ path: 'shots/7-hand-fan.png' });
 });
+
+test('items', async ({ page }) => {
+  await page.goto('/?test&offline');
+  await page.waitForFunction(() => '__deckard' in window);
+  const d = (fn: string, ...a: unknown[]) => page.evaluate(([fn, a]) => (window as any).__deckard[fn as string](...(a as unknown[])), [fn, a] as const);
+  const hand = (n: string, s: object) => d('hand', n, s);
+  const frames = (k: number) => d('frames', k);
+  await d('loadFixture'); await d('kit');
+  await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
+  const BAG = { counter: [0.405, 0.03, -0.1], dice: [0.405, 0.03, -0.015], note: [0.405, 0.03, 0.07] };
+  // Three dice thrown onto the mat.
+  for (let i = 0; i < 3; i++) {
+    await hand('right', { tip: BAG.dice }); await frames(30);
+    await hand('right', { trigger: true }); await frames(5);
+    await hand('right', { tip: [0.2, 0.08, 0.15] }); await frames(30);
+    await hand('right', { tip: [0.2, 0.01, 0.15] }); await frames(30);
+    await hand('right', { trigger: false }); await frames(5);
+  }
+  await hand('right', { tip: [0.2, 0.03, 0.15] }); await frames(30);
+  await hand('right', { grip: true }); await frames(5);
+  await hand('right', { tip: [0.2, 0.25, 0.25] }); await frames(40);
+  for (let i = 1; i <= 6; i++) { await hand('right', { tip: [0.2 - i * 0.01, 0.25, 0.25 - i * 0.025] }); await frames(1); }
+  await hand('right', { grip: false }); await frames(14);
+  await page.screenshot({ path: 'shots/8-dice-flight.png' });
+  await frames(60);
+  // A note from the bag, drawn on, held up; the right hand then adjusts the life counter.
+  await hand('left', { tip: BAG.note }); await hand('right', { tip: [0.3, 0.3, 0.3] }); await frames(30);
+  await hand('left', { trigger: true }); await frames(5);
+  await hand('left', { tip: [-0.08, 0.2, 0.15] }); await frames(60);
+  const note = (await d('items') as any[]).find(i => i.kind === 'note');
+  const ax = await page.evaluate(id => (window as any).__deckard.axes(id), note.id) as { x: number[]; y: number[]; z: number[] };
+  const at = (u: number, v: number) => [0, 1, 2].map(k => note.pos[k] + ax.x[k] * u + ax.y[k] * v + ax.z[k] * 0.003);
+  // Draw a smiley-ish squiggle.
+  const strokes = [[[-0.015, 0.015], [-0.015, 0.005]], [[0.015, 0.015], [0.015, 0.005]], [[-0.022, -0.012], [-0.012, -0.022], [0, -0.025], [0.012, -0.022], [0.022, -0.012]]];
+  for (const st of strokes) {
+    await hand('right', { tip: at(st[0][0], st[0][1]) }); await frames(25);
+    await hand('right', { trigger: true }); await frames(2);
+    for (const [u, v] of st.slice(1)) { await hand('right', { tip: at(u, v) }); await frames(6); }
+    await hand('right', { trigger: false }); await frames(2);
+  }
+  await hand('right', { tip: [0.3, 0.3, 0.3] }); await frames(30);
+  await page.screenshot({ path: 'shots/9-note-and-kit.png' });
+});

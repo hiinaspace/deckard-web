@@ -4,7 +4,7 @@ import * as THREE from 'three';
 // thumps for refusals. Each sound plays from the decklet it belongs to, through an HRTF panner
 // whose listener follows the head.
 
-export type SoundKind = 'draw' | 'place' | 'merge' | 'tap' | 'flip' | 'shuffle' | 'spread' | 'collapse' | 'refuse' | 'click';
+export type SoundKind = 'draw' | 'place' | 'merge' | 'tap' | 'flip' | 'shuffle' | 'spread' | 'collapse' | 'refuse' | 'click' | 'dice';
 
 export class Sound {
   private ctx: AudioContext | null = null;
@@ -70,6 +70,18 @@ export class Sound {
       case 'collapse': for (let i = 0; i < 5; i++) this.swish(out, t + i * 0.02, 0.025, 3000 - i * 300, 2400 - i * 250, 0.22 * gain); this.thump(out, t + 0.11, 160, 0.04, 0.2 * gain); break;
       case 'refuse': this.thump(out, t, 180, 0.07, 0.35 * gain); this.thump(out, t + 0.11, 150, 0.08, 0.35 * gain); break;
       case 'click': this.tone(out, t, 1250, 0.025, 0.12 * gain); break;
+      case 'dice': {
+        // Dice landing (the flight takes 0.4 s): a few hard clicks and knocks, closer together
+        // and quieter as they settle.
+        let at = t + 0.38;
+        for (let i = 0; i < 9; i++) {
+          const k = 1 - i / 9;
+          this.tone(out, at, rnd(2400, 4200), 0.012, 0.22 * k * gain);
+          this.thump(out, at, rnd(220, 340), 0.03, 0.18 * k * gain);
+          at += 0.025 + 0.07 * k * Math.random();
+        }
+        break;
+      }
     }
   }
 

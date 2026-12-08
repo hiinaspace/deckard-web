@@ -17,11 +17,21 @@ try and to hack on. Single player for now; peer-to-peer multiplayer is planned.
   widens it, so drawing into a card held in the other hand fans out like a hand of cards.
 - Release a card over a deck to put it on top. Turn a card face-down before setting it on the
   table to place it face-down.
-- Hovering a face-up card shows a large preview.
+- Hovering a face-up card shows a large preview. A double-faced card's preview has a
+  *Transform* button above it: point at it with the other hand and pull the trigger.
+- Beside the mat are three bags: *Counters*, *Dice* and *Notes*. Trigger on a bag takes one
+  item; drop an item back on its bag to put it away. A life counter (20) starts by the mat.
+  - *Counter:* hold it in one hand, pull the other trigger and move that hand up or down;
+    each 2 cm is +1 or -1.
+  - *Dice:* drop dice on dice to group them (up to 8); trigger on a group with an empty hand
+    plucks one out. Grip a group and let go with a flick to throw it onto the mat and roll.
+  - *Note:* a blank card to draw on. Hold it in one hand and draw on it with the other
+    fingertip while pulling the trigger. Grip it with both hands to resize it.
 - Hold both grips and both triggers for 1.5 s to move the table to your hands.
 - The menu button (X/Y or A/B) opens a menu above that hand; point at it with the other hand and
   pull the trigger. It has card and preview size, deck loading, clear table, debug view, sound,
-  card sharpness (mip bias), foveation, VR resolution and exit.
+  card sharpness (mip bias), card filter (4× supersampled or 1×), preview as an XR
+  layer or mesh, foveation, VR resolution and exit.
 
 **Desktop.** The mouse is one hand: left click = trigger, right click = grip, Q = switch hands
 (the other one stays where it is and keeps holding), wheel = lift the hand, M = the same menu
