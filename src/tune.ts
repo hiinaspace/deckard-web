@@ -20,6 +20,9 @@ export const TUNE = {
   shakeReversals: 3,
   shakeWindowMs: 900,
   touchM: 0.035,
+  /** Reach around a deck the other hand grips: a grip here starts the two-hand session, so the
+   *  second controller needn't crowd the first onto the card face. */
+  sessionReachM: 0.08,
   hoverMarginM: 0.008,
   hoverAboveM: 0.04,
   filterMinCutoff: 1.5,

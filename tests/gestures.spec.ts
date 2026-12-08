@@ -191,3 +191,45 @@ test('hovering a face-up card previews it; a face-down library does not', async 
   s = await t.frames(40);
   expect(s.previews).toEqual([]);
 });
+
+test('lifted deck: the second controller can grip beside it, not on its face', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: [-0.225, 0.01, 0.04] });
+  await t.hand('left', { tip: [-0.45, 0.1, 0.25] });
+  await t.frames(40);
+  await t.hand('right', { grip: true });
+  await t.frames(3);
+  await t.hand('right', { tip: [-0.1, 0.2, 0.15] });
+  await t.frames(40);
+  const c = await t.cellPos(pile(await t.frames(1)).id);
+  // 6 cm off to the side of the held deck, where a real controller can be.
+  await t.hand('left', { tip: [c[0] - 0.06, c[1], c[2]] });
+  let s = await t.frames(30);
+  expect(s.hands.left.hover?.d).toBe(pile(s).id);
+  await t.hand('left', { grip: true });
+  s = await t.frames(3);
+  expect(s.session).not.toBeNull();
+  await t.hand('left', { tip: [c[0] - 0.25, c[1] + 0.05, c[2]] });
+  await t.hand('right', { tip: [0.1, 0.2, 0.15] });
+  s = await t.frames(50);
+  expect(pile(s).layout).toBe('grid');
+});
+
+test('pulling apart a face-down deck buzzes both hands and says why', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: [0.25, 0.01, 0.04] });
+  await t.hand('left', { tip: [0.2, 0.01, 0.04] });
+  await t.frames(40);
+  await t.hand('right', { grip: true });
+  await t.frames(3);
+  await t.hand('left', { grip: true });
+  await t.frames(3);
+  await t.hand('left', { tip: [0.0, 0.2, 0.1] });
+  await t.hand('right', { tip: [0.4, 0.2, 0.1] });
+  await t.frames(50);
+  await page.waitForTimeout(200);
+  const buzz = await page.evaluate(() => (window as any).__deckard.haptics().filter((h: any) => h.amp === 0.7).length);
+  expect(buzz).toBe(4);
+  const ev = await page.evaluate(() => (window as any).__deckard.xr().events);
+  expect(ev).toContain('spread refused: deck is face-down');
+});

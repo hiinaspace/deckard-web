@@ -236,9 +236,23 @@ export class Interaction {
     return best;
   }
 
+  /** The deck the other hand grips, if this tip is within reach of it (see TUNE.sessionReachM). */
+  private reachHeld(h: HandRt): Hover | null {
+    const o = this.other(h);
+    const d = o.held?.mode === 'grip' ? this.state.decklets[o.held.d] : undefined;
+    if (!d || d.layout.kind === 'grid') return null;
+    const e = deckletExtents(d);
+    const l = h.tip.clone().applyMatrix4(deckletMatrix(d).invert());
+    const r = TUNE.sessionReachM;
+    if (Math.abs(l.x) > e.hx + r || Math.abs(l.y) > e.hy + r || l.z < -r || l.z > e.thick + r) return null;
+    const face = l.z >= e.thick / 2 ? 'top' : 'bottom';
+    return { d: d.id, face, cell: -1, dist: l.length() };
+  }
+
   private updateHover(h: HandRt) {
     const prev = h.hover?.d;
     h.hover = h.tracked ? this.hoverAt(h.tip, h.held?.d ?? null) : null;
+    if (h.tracked && !h.hover && !h.held) h.hover = this.reachHeld(h);
     if (h.hover && h.hover.d !== prev) this.haptic(h.name, 0.12, 8);
   }
 
