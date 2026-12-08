@@ -105,6 +105,8 @@ export class TableView {
 
   /** Where a decklet is drawn right now (table space), for tests. */
   shownPos(id: string) { return this.shown.get(id)?.p.toArray() ?? null; }
+  /** Where a decklet is drawn right now, as a pose (a remote dice throw starts from here). */
+  shownPose(id: string) { const sh = this.shown.get(id); return sh ? { p: sh.p.clone(), q: sh.q.clone() } : null; }
 
   sync(state: TableState, ix: Interaction, dt = 0) {
     this.clock += dt;

@@ -39,6 +39,17 @@ try and to hack on. Single player for now; peer-to-peer multiplayer is planned.
 (the other one stays where it is and keeps holding), wheel = lift the hand, M = the same menu
 laid on the table, G = debug view (also `?debug`).
 
+**Multiplayer (early).** *Host online* in the side panel makes an invite link (a random room
+and password over [Trystero](https://github.com/dmotz/trystero)'s public Nostr signaling; play
+itself is a direct WebRTC data channel). Whoever opens it joins at the next seat round the
+table, up to four. Everyone can move and use everything; only cards from different players'
+decks refuse to merge. The host's table is the truth: each player's own moves show at once and
+settle when the host confirms them. *Mirror match* (side panel or menu) seats a clone across
+the table whose hands are yours turned half round, playing copies of your decks, to try it all
+alone (`?mirror&lag=120` adds lag each way). Two tabs of one browser can share a table with
+`?room=NAME&host` and `?room=NAME`. Hidden information isn't hidden yet: every player's
+browser has the whole table.
+
 Card images and Scryfall lookups are cached in the browser, so reloading a deck is offline-fast.
 
 ## Run it

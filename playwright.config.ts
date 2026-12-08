@@ -11,5 +11,9 @@ export default defineConfig({
     baseURL: url,
     launchOptions: { executablePath: process.env.CHROMIUM_PATH, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
   },
-  webServer: { command: `npm run dev -- --port ${Number(port)} --strictPort --bypass-lock`, url, reuseExistingServer: true },
+  webServer: {
+    command: `npm run dev -- --port ${Number(port)} --strictPort --bypass-lock`, url, reuseExistingServer: true,
+    // Online tests signal through a fake Nostr relay the tests serve (DECKARD_PUBLIC_RELAYS=1: the real ones).
+    env: { VITE_TRYSTERO_RELAY: process.env.DECKARD_PUBLIC_RELAYS ? '' : 'ws://127.0.0.1:4199' },
+  },
 });

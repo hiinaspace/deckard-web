@@ -7,7 +7,8 @@ import * as THREE from 'three';
 
 export interface FaceDef { name: string; img?: string; imgLarge?: string }
 export interface CardDef { key: string; name: string; layout: string; faces: FaceDef[]; /** Back image URL (Scryfall); none = the Deckard back. */ back?: string }
-export interface CardInst { id: string; def: string; face: number }
+/** `owner`: the seat whose deck the card came from (absent = seat 0). Cards of different owners never merge. */
+export interface CardInst { id: string; def: string; face: number; owner?: number }
 export type Layout = { kind: 'stack' } | { kind: 'grid'; w: number; h: number };
 
 /** Non-card table items (Udon's bags, counters, dice and notecards). Cards have no kind. */
@@ -45,6 +46,8 @@ export interface Decklet {
 export interface TableState {
   v: 1;
   seq: number;
+  /** Id counters for seats other than 0 (multiplayer), so concurrent creators never collide. */
+  seqs?: Record<string, number>;
   seed: number;
   defs: Record<string, CardDef>;
   cards: Record<string, CardInst>;
@@ -99,7 +102,35 @@ function shuffleInPlace<T>(s: TableState, a: T[]) {
   }
 }
 
-const nextId = (s: TableState, p: string) => `${p}${s.seq++}`;
+/**
+ * Who is applying the current op, and its random seed. Multiplayer ops carry both, so a guest's
+ * prediction and the host's application agree: ids come from the seat's own counter and dice or
+ * shuffles from the op's seed, whatever order the host interleaves them in.
+ */
+export interface OpCtx { by: number; rnd?: number }
+let ctx: OpCtx = { by: 0 };
+const nextId = (s: TableState, p: string) => {
+  if (!ctx.by) return `${p}${s.seq++}`;
+  s.seqs ??= {};
+  const n = s.seqs[ctx.by] ?? 1;
+  s.seqs[ctx.by] = n + 1;
+  return `${p}${ctx.by}_${n}`;
+};
+const ownerOf = (s: TableState, d: Decklet) => (d.cards.length ? s.cards[d.cards[0]]?.owner ?? 0 : null);
+
+/** Apply `op` as seat `c.by`; with `c.rnd`, randomness comes from that seed, not the table's. */
+export function applyAs(s: TableState, op: Op, c: OpCtx): Result {
+  const prev = ctx;
+  const seed = s.seed;
+  ctx = c;
+  if (c.rnd !== undefined) s.seed = c.rnd >>> 0;
+  try {
+    return apply(s, op);
+  } finally {
+    if (c.rnd !== undefined) s.seed = seed;
+    ctx = prev;
+  }
+}
 const newDie = (s: TableState): Die => ({ id: nextId(s, 'x'), v: 1 + Math.floor(rand(s) * 6), yaw: (rand(s) - 0.5) * 0.6 });
 const FLIP_Y = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 
@@ -116,7 +147,7 @@ export function apply(s: TableState, op: Op): Result {
       for (const def of op.defs) s.defs[def.key] = def;
       const ids = op.deck.filter(k => s.defs[k]).map(def => {
         const id = nextId(s, 'c');
-        s.cards[id] = { id, def, face: 0 };
+        s.cards[id] = ctx.by ? { id, def, face: 0, owner: ctx.by } : { id, def, face: 0 };
         return id;
       });
       if (!ids.length) return { ok: false, why: 'empty deck' };
@@ -160,6 +191,8 @@ export function apply(s: TableState, op: Op): Result {
         dst.rev++;
         return { ok: true };
       }
+      const a = ownerOf(s, src), b = ownerOf(s, dst);
+      if (a !== null && b !== null && a !== b) return { ok: false, why: "another player's cards" };
       const moving = src.faceUp === dst.faceUp ? src.cards : [...src.cards].reverse();
       dst.cards.splice(index(dst, op.at, true), 0, ...moving);
       delete s.decklets[src.id];

@@ -14,6 +14,11 @@ import { HandsView, TableView } from './view';
 import { DebugView, type LogEntry } from './debug';
 import { WristMenu } from './menu';
 import { Sound, type SoundKind } from './sound';
+import { Avatars } from './net/avatars';
+import { localLinks } from './net/link';
+import { Mirror, poseOf } from './net/mirror';
+import { remoteLinks } from './net/remote-link';
+import { Guest, Host, SEAT_YAW, type Pose, type Sync, type SyncEvents } from './net/sync';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
@@ -61,26 +66,30 @@ tex.onLoadsSettled = () => {
   status(`Card images ready: ${l.done - l.failed} loaded (${l.cached} from this browser's cache)${l.failed ? `, ${l.failed} failed` : ''}.`);
 };
 const view = new TableView(tex);
-scene.add(view.root);
+// userRoot: where the table stands for this player (moved by grabbing the world). The table
+// itself turns inside it so this player's seat is the side nearest them.
+const userRoot = new THREE.Group();
+scene.add(userRoot);
+userRoot.add(view.root);
 const tableRoot = view.root;
 
 function loadTablePose() {
   try {
     const p = JSON.parse(localStorage.getItem(TABLE_KEY) ?? 'null');
-    if (p && !TEST) { tableRoot.position.fromArray(p.pos); tableRoot.rotation.y = p.yaw; return; }
+    if (p && !TEST) { userRoot.position.fromArray(p.pos); userRoot.rotation.y = p.yaw; return; }
   } catch { /* default */ }
-  tableRoot.position.set(0, 0.76, -0.4);
+  userRoot.position.set(0, 0.76, -0.4);
 }
 loadTablePose();
 
-camera.position.copy(tableRoot.position).add(new THREE.Vector3(0, 0.55, 0.44));
-camera.lookAt(tableRoot.position.clone().add(new THREE.Vector3(0, 0, -0.02)));
+camera.position.copy(userRoot.position).add(new THREE.Vector3(0, 0.55, 0.44));
+camera.lookAt(userRoot.position.clone().add(new THREE.Vector3(0, 0, -0.02)));
 
 // ---- state ------------------------------------------------------------------------------
 
 let state: TableState = emptyTable(TEST ? 1234 : undefined);
 const xrInput = new XRInput(renderer);
-const flatInput = new FlatInput(camera, renderer.domElement, tableRoot);
+const flatInput = new FlatInput(camera, renderer.domElement, userRoot);
 const scriptInput = new ScriptInput();
 const backend = (): InputBackend => (renderer.xr.isPresenting ? xrInput : TEST ? scriptInput : flatInput);
 
@@ -139,6 +148,7 @@ const menu = new WristMenu([
       menu.refresh();
     },
   },
+  { label: () => `Mirror match: ${mirror ? 'on' : 'off'}`, act: () => toggleMirror() },
   { label: () => `Debug: ${debug.enabled ? 'on' : 'off'}`, act: () => { debug.enabled = !debug.enabled; menu.refresh(); } },
   { label: () => `Sound: ${settings.sound ? 'on' : 'off'}`, act: () => { settings.sound = !settings.sound; saveSettings(); menu.refresh(); } },
   {
@@ -188,7 +198,7 @@ const menu = new WristMenu([
     act: () => { if (renderer.xr.isPresenting) void renderer.xr.getSession()?.end(); else menu.close(); },
   },
 ]);
-menu.hint = 'Move the table: hold both grips and triggers 1.5 s';
+menu.hint = 'Move the table: grip with both hands on nothing, drag';
 tableRoot.add(menu.group);
 menu.onHaptic = (h, amp, ms) => backend().haptic(h, amp, ms);
 
@@ -200,8 +210,13 @@ ix.onOp = (op, r) => {
   if (!r.ok) { console.debug('op refused', op.t, r.why); return; }
   opLog.push(op);
   opSound(op);
-  if (!TEST) { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => localStorage.setItem(SAVE_KEY, JSON.stringify(state)), 300); }
+  saveSoon();
 };
+function saveSoon() {
+  // A guest's table is the host's: don't let it overwrite this browser's own saved table.
+  if (TEST || sync?.role === 'guest') return;
+  clearTimeout(saveTimer); saveTimer = window.setTimeout(() => localStorage.setItem(SAVE_KEY, JSON.stringify(state)), 300);
+}
 const eventLog: LogEntry[] = [];
 function logEvent(msg: string) { eventSound(msg); eventLog.push({ t: clock, msg }); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); }
 ix.onEvent = logEvent;
@@ -212,13 +227,151 @@ function setState(s: TableState) {
   state = s;
   ix.state = s;
   ix.reset();
+  if (sync?.role === 'host') sync.replace(s);
+}
+
+// ---- multiplayer: host / guest sync, remote players, the mirror match ----------------------
+
+let sync: Sync | null = null;
+let mirror: Mirror | null = null;
+const avatars = new Avatars();
+tableRoot.add(avatars.group);
+/** What each remote seat holds right now (from its pose stream), drawn where its hands are. */
+const remoteHeld = new Map<number, Pose['held']>();
+let lastPoseSent = 0;
+const syncEvents: SyncEvents = {
+  reset: s => {
+    setState(s);
+    if (sync?.role === 'guest') setSeat(sync.seat);
+  },
+  remoteOp: (op, by) => {
+    // Ops and poses share one ordered channel: whatever that seat held is settled by this op.
+    remoteHeld.delete(by);
+    opSound(op);
+    if (op.t === 'roll') { const from = view.shownPose(op.d); if (from) view.throwFrom(op.d, from); }
+    saveSoon();
+  },
+  pose: (seat, pose) => { avatars.set(seat, pose, clock); remoteHeld.set(seat, pose.held); },
+  seats: list => { for (const s of avatars.seats()) if (!list.includes(s)) { avatars.drop(s); remoteHeld.delete(s); } updateNetPanel(); },
+  status: msg => { status(msg); logEvent(`net: ${msg}`); },
+};
+
+/** Turn the table so `seat` is the side nearest this player. */
+function setSeat(seat: number) {
+  tableRoot.rotation.set(0, -SEAT_YAW[seat % SEAT_YAW.length], 0);
+  ix.reset();
+}
+const mySeat = () => sync?.seat ?? 0;
+/** A table-space point on my side: (x, z) as seen from seat 0, turned round to my seat. */
+function atMySeat(x: number, z: number): [number, number] {
+  const a = SEAT_YAW[mySeat() % SEAT_YAW.length];
+  return [x * Math.cos(a) + z * Math.sin(a), -x * Math.sin(a) + z * Math.cos(a)];
+}
+
+function becomeHost(): Host {
+  if (sync?.role === 'host') return sync as Host;
+  const h = new Host(state, syncEvents);
+  sync = h;
+  ix.applier = op => h.dispatch(op);
+  return h;
+}
+
+function becomeGuest(): Guest {
+  const g = new Guest(state, syncEvents);
+  sync = g;
+  ix.applier = op => g.dispatch(op);
+  return g;
+}
+
+let stopLinks: (() => void) | null = null;
+let inviteUrl = '';
+/** Host this table online (Trystero over public Nostr relays; a random room and password). */
+function hostOnline() {
+  const h = becomeHost();
+  if (stopLinks) return;
+  const room = crypto.randomUUID(), password = crypto.randomUUID();
+  inviteUrl = `${location.origin}${location.pathname}#join=${room}.${password}`;
+  stopLinks = remoteLinks({ room, password, onError: m => status(m) }, h.connect);
+  status('Hosting online: send the invite link.');
+  updateNetPanel();
+}
+function joinOnline(code: string) {
+  const [room, password] = code.split('.');
+  if (!room || !password) { status('Bad invite link.'); return; }
+  const g = becomeGuest();
+  stopLinks = remoteLinks({ room, password, onError: m => status(m) }, g.connect);
+  status('Joining…');
+}
+/** Same-browser tables (two tabs): BroadcastChannel signaling, WebRTC data channel, no relays. */
+function localRoom(name: string, host: boolean) {
+  const n = host ? becomeHost() : becomeGuest();
+  stopLinks = localLinks(name, host, n.connect);
+  status(host ? `Hosting local room "${name}".` : `Joining local room "${name}"…`);
+}
+
+function toggleMirror(lagMs = Number(params.get('lag') ?? 60)) {
+  if (mirror) {
+    mirror.close(); mirror = null;
+    avatars.drop(1); remoteHeld.delete(1);
+    status('Mirror match off.');
+  } else {
+    if (sync?.role === 'guest') { status('The mirror match needs this table to be the host.'); return; }
+    mirror = new Mirror(becomeHost(), lagMs, logEvent);
+    status(`Mirror match: your clone sits across the table (${lagMs} ms lag each way).`);
+  }
+  updateNetPanel(); menu.refresh();
+}
+
+const netEl = document.getElementById('net')!;
+function updateNetPanel() {
+  const who = sync ? `${sync.role === 'host' ? 'Hosting' : `Seat ${sync.seat + 1}`}; players: ${[mySeat(), ...sync.peers()].sort().map(s => s + 1).join(', ')}` : 'Single player';
+  netEl.innerHTML = '';
+  const line = document.createElement('div');
+  line.textContent = who + (mirror ? ' (mirror match)' : '');
+  netEl.append(line);
+  if (inviteUrl) {
+    const a = document.createElement('input');
+    a.readOnly = true; a.value = inviteUrl; a.style.width = '100%';
+    a.addEventListener('focus', () => { a.select(); void navigator.clipboard?.writeText(inviteUrl); });
+    netEl.append(a);
+  }
+}
+
+/** Remote holds: draw what other players hold where their hands are (unless I hold it too). */
+function applyRemoteHolds() {
+  for (const held of remoteHeld.values()) {
+    for (const [id, pos, quat] of held) {
+      const d = state.decklets[id];
+      if (!d || ix.heldBy(id)) continue;
+      d.pos = [...pos]; d.quat = [...quat]; d.tabled = false;
+    }
+  }
+}
+
+/** This frame's input in table space (the mirror acts on it turned half round). */
+function tableFrame(input: InputFrame): InputFrame {
+  tableRoot.updateWorldMatrix(true, true);
+  const inv = tableRoot.matrixWorld.clone().invert();
+  const invQ = tableRoot.getWorldQuaternion(new THREE.Quaternion()).invert();
+  const hand = (h: InputFrame['hands']['left']) => ({ ...h, gripPos: h.gripPos.clone().applyMatrix4(inv), gripQuat: invQ.clone().multiply(h.gripQuat), aimQuat: invQ.clone().multiply(h.aimQuat), tipPos: h.tipPos?.clone().applyMatrix4(inv) });
+  return { headPos: input.headPos.clone().applyMatrix4(inv), headQuat: invQ.clone().multiply(input.headQuat), hands: { left: hand(input.hands.left), right: hand(input.hands.right) } };
+}
+
+function netStep(input: InputFrame, dt: number) {
+  applyRemoteHolds();
+  mirror?.step(tableFrame(input), dt, clock);
+  if (sync && sync.peers().length && clock - lastPoseSent >= 50) { lastPoseSent = clock; sync.sendPose(poseOf(ix)); }
+  avatars.update(clock);
 }
 
 const tabledQ = () => [TABLE_BASE_Q.x, TABLE_BASE_Q.y, TABLE_BASE_Q.z, TABLE_BASE_Q.w] as [number, number, number, number];
 
 function spawnDeck(defs: CardDef[], deck: string[], x: number, faceUp: boolean, shuffle: boolean) {
   tex.preload(defs);
-  return ix.dispatch({ t: 'spawn', defs, deck, faceUp, shuffle, pos: [x, 0.0002, 0.04], quat: tabledQ(), tabled: true });
+  // On my side of the table, turned to face my seat.
+  const [px, pz] = atMySeat(x, 0.04);
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), SEAT_YAW[mySeat() % SEAT_YAW.length]).multiply(TABLE_BASE_Q);
+  return ix.dispatch({ t: 'spawn', defs, deck, faceUp, shuffle, pos: [px, 0.0002, pz], quat: q.toArray() as Quat4, tabled: true });
 }
 
 function newTable() {
@@ -259,8 +412,8 @@ async function loadDeck(text: string) {
   try {
     const { defs, deck, missing } = await resolveDeck(lines, status);
     if (!deck.length) { status(`Nothing found. Missing: ${missing.join(', ')}`); return; }
-    newTable();
-    spawnKit();
+    // At a shared table a deck joins it; alone, it replaces the table.
+    if (!sync?.peers().length && sync?.role !== 'guest') { newTable(); spawnKit(); }
     spawnDeck(defs, deck, MAT.w / 2 - 0.08, false, true);
     status(`Loaded ${deck.length} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}. Library is face-down on the right.`);
   } catch (error) {
@@ -285,7 +438,10 @@ document.getElementById('load')!.addEventListener('click', () => {
   void loadDeck(deckText.value);
 });
 document.getElementById('fixture')!.addEventListener('click', loadFixture);
-document.getElementById('clear')!.addEventListener('click', () => { newTable(); if (!TEST) spawnKit(); status('Empty table.'); });
+document.getElementById('clear')!.addEventListener('click', () => {
+  if (sync?.role === 'guest') { status('Only the host can clear the table.'); return; }
+  newTable(); if (!TEST) spawnKit(); status('Empty table.');
+});
 document.getElementById('hide')!.addEventListener('click', () => document.getElementById('panel')!.classList.toggle('collapsed'));
 const activeEl = document.getElementById('active')!;
 
@@ -411,12 +567,12 @@ function moveTable(now: number) {
   // A grip let go: the table jumps to the ghost (if it moved at all).
   tableMove.active = false; tableMove.since = 0; ghost.visible = false;
   if (ghost.position.length() < 0.005 && Math.abs(ghost.rotation.y) < 0.01) return;
-  tableRoot.updateMatrixWorld();
+  tableRoot.updateWorldMatrix(true, true);
   const pos = tableRoot.localToWorld(ghost.position.clone());
-  tableRoot.position.copy(pos);
-  tableRoot.rotation.set(0, tableRoot.rotation.y + ghost.rotation.y, 0);
+  userRoot.position.copy(pos);
+  userRoot.rotation.set(0, userRoot.rotation.y + ghost.rotation.y, 0);
   ghost.position.set(0, 0, 0); ghost.rotation.set(0, 0, 0);
-  localStorage.setItem(TABLE_KEY, JSON.stringify({ pos: tableRoot.position.toArray(), yaw: tableRoot.rotation.y }));
+  localStorage.setItem(TABLE_KEY, JSON.stringify({ pos: userRoot.position.toArray(), yaw: userRoot.rotation.y }));
   ix.reset();
   HANDS.forEach(n => backend().haptic(n, 0.8, 120));
   logEvent('table moved');
@@ -460,6 +616,7 @@ function step(dt: number, frame?: XRFrame) {
   clock += dt * 1000;
   const input = previewButtons(menu.step(backend().read(frame), ix, dt));
   ix.step(input, dt, clock);
+  netStep(input, dt);
   if (clearArmed >= 0 && !clearIsArmed()) { clearArmed = -1; menu.refresh(); }
   moveTable(clock);
   view.sync(state, ix, dt);
@@ -479,7 +636,7 @@ renderer.setAnimationLoop((t, frame) => {
   last = t;
   if (!TEST) step(dt, frame);
   hands.layersActive = quad.active;
-  tableRoot.updateMatrixWorld();
+  tableRoot.updateWorldMatrix(true, true);
   quad.update(frame, hands.layerItems(tableRoot.matrixWorld));
   renderer.render(scene, camera);
 });
@@ -513,19 +670,19 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     if (s.trigger !== undefined) h.trigger = s.trigger;
     if (s.grip !== undefined) h.grip = s.grip;
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(s.pitch ?? 0), THREE.MathUtils.degToRad(s.yaw ?? 0), THREE.MathUtils.degToRad(s.roll ?? 0), 'YXZ'));
-    q.premultiply(tableRoot.quaternion);
+    q.premultiply(tableRoot.getWorldQuaternion(new THREE.Quaternion()));
     if (s.menu !== undefined) h.menu = s.menu;
     h.aimQuat.copy(q);
     h.gripQuat.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(s.gripPitch ?? 0)));
     q.copy(h.gripQuat);
     if (s.tip) {
-      tableRoot.updateMatrixWorld();
+      tableRoot.updateWorldMatrix(true, true);
       const tipW = new THREE.Vector3(...s.tip).applyMatrix4(tableRoot.matrixWorld);
       h.gripPos.copy(tipW).sub(tipOffset().applyQuaternion(q));
     }
   },
   head(pos: [number, number, number]) {
-    tableRoot.updateMatrixWorld();
+    tableRoot.updateWorldMatrix(true, true);
     scriptInput.frame.headPos.copy(new THREE.Vector3(...pos).applyMatrix4(tableRoot.matrixWorld));
     // The camera is the scripted head, so screenshots show what the player would see.
     camera.position.copy(scriptInput.frame.headPos);
@@ -555,7 +712,20 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   cardBias: () => cardBias.value,
   kit: () => spawnKit(),
   items: () => Object.values(state.decklets).filter(d => d.kind).map(d => ({ id: d.id, kind: d.kind, bag: d.bag, counter: d.counter, dice: d.dice?.map(x => x.v), strokes: d.note?.strokes.length, w: d.note?.w, h: d.note?.h, pos: d.pos, quat: d.quat, tabled: d.tabled, heldBy: ix.heldBy(d.id) })),
-  tablePose: () => ({ pos: tableRoot.position.toArray(), yaw: tableRoot.rotation.y, ghost: ghost.visible ? { pos: ghost.position.toArray(), yaw: ghost.rotation.y } : null }),
+  /** Multiplayer: the mirror match (lag ms each way), a same-browser room, and the sync state. */
+  mirror: (lag = 0) => toggleMirror(lag),
+  localRoom: (name: string, host: boolean) => localRoom(name, host),
+  hostOnline: () => { hostOnline(); return inviteUrl; },
+  joinOnline: (code: string) => joinOnline(code),
+  net: () => ({
+    role: sync?.role ?? null, seat: mySeat(), peers: sync?.peers() ?? [], avatars: avatars.seats(), heads: avatars.heads(),
+    unconfirmed: sync instanceof Guest ? sync.unconfirmed : 0,
+    remoteHeld: Object.fromEntries([...remoteHeld].map(([k, v]) => [k, v.map(x => x[0])])),
+    owners: Object.fromEntries(Object.values(state.decklets).filter(d => d.cards.length).map(d => [d.id, state.cards[d.cards[0]].owner ?? 0])),
+    mirrorHeld: mirror ? HANDS.map(n => mirror!.ix.hands[n].held?.d ?? null) : null,
+  }),
+  dispatch: (op: Op) => ix.dispatch(op),
+  tablePose: () => ({ pos: userRoot.position.toArray(), yaw: userRoot.rotation.y, ghost: ghost.visible ? { pos: ghost.position.toArray(), yaw: ghost.rotation.y } : null }),
   stroke: () => ix.stroke,
   transformButton: (hand: HandName) => hands.buttonPos(hand)?.toArray() ?? null,
   setCardFilter(ss: boolean, bias: number) { cardSS.value = ss ? 1 : 0; cardBias.value = bias; },
@@ -581,9 +751,19 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   },
 };
 
+const joinCode = /^#join=(.+)$/.exec(location.hash)?.[1];
 if (TEST) {
   (window as unknown as { __deckard: { head(p: number[]): void } }).__deckard.head([0, 0.45, 0.45]);
+} else if (joinCode) {
+  joinOnline(joinCode);
+} else if (params.has('room') && !params.has('host')) {
+  localRoom(params.get('room')!, false);
 } else if (!restore()) {
   if (params.has('offline')) loadFixture();
   else void loadDeck(deckText.value);
 }
+if (!TEST && params.has('room') && params.has('host')) localRoom(params.get('room')!, true);
+if (!TEST && params.has('mirror')) toggleMirror();
+document.getElementById('hostOnline')!.addEventListener('click', hostOnline);
+document.getElementById('mirror')!.addEventListener('click', () => toggleMirror());
+updateNetPanel();

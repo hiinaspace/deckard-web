@@ -112,3 +112,22 @@ test('items', async ({ page }) => {
   await hand('right', { tip: [0.3, 0.3, 0.3] }); await frames(30);
   await page.screenshot({ path: 'shots/9-note-and-kit.png' });
 });
+
+test('mirror match', async ({ page }) => {
+  await page.goto('/?test&offline');
+  await page.waitForFunction(() => '__deckard' in window);
+  const d = (fn: string, ...a: unknown[]) => page.evaluate(([fn, a]) => (window as any).__deckard[fn as string](...(a as unknown[])), [fn, a] as const);
+  const hand = (n: string, s: object) => d('hand', n, s);
+  const frames = (k: number) => d('frames', k);
+  await d('loadFixture'); await d('kit');
+  await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
+  await d('mirror', 0);
+  for (let i = 0; i < 4; i++) await frames(2);
+  // Draw a card and hold it up; the clone across the table does the same with its copy.
+  await hand('left', { tip: [-0.3, 0.12, 0.2] });
+  await hand('right', { tip: [0.225, 0.03, 0.04] }); for (let i = 0; i < 5; i++) await frames(8);
+  await hand('right', { trigger: true }); await frames(5); await frames(5);
+  await hand('right', { tip: [0.12, 0.2, 0.12], pitch: 30 }); for (let i = 0; i < 10; i++) await frames(8);
+  await d('head', [0, 0.5, 0.95]); await frames(2);
+  await page.screenshot({ path: 'shots/10-mirror-match.png' });
+});

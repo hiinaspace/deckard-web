@@ -170,8 +170,11 @@ export class Interaction {
     this.hands = { left: mk('left'), right: mk('right') };
   }
 
+  /** Applies an op to the table: plain `apply` alone; the multiplayer replica when connected. */
+  applier: (op: Op) => Result = op => apply(this.state, op);
+
   dispatch(op: Op): Result {
-    const r = apply(this.state, op);
+    const r = this.applier(op);
     this.onOp(op, r);
     return r;
   }
@@ -193,7 +196,7 @@ export class Interaction {
   }
 
   step(input: InputFrame, dt: number, now: number) {
-    this.tableRoot.updateMatrixWorld();
+    this.tableRoot.updateWorldMatrix(true, true);
     this.tableInv.copy(this.tableRoot.matrixWorld).invert();
     this.tableInv.decompose(new THREE.Vector3(), this.tableQinv, new THREE.Vector3());
     const m = new THREE.Matrix4().compose(input.headPos, input.headQuat, ONE).premultiply(this.tableInv);
