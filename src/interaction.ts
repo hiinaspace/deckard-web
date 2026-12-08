@@ -45,6 +45,8 @@ export interface HandRt {
   tracked: boolean;
   gripP: THREE.Vector3;
   gripQ: THREE.Quaternion;
+  /** Pointing frame in table space; held cards are posed from this, not the grip. */
+  aimQ: THREE.Quaternion;
   tipRaw: THREE.Vector3;
   tip: THREE.Vector3;
   filter: OneEuro3;
@@ -124,10 +126,11 @@ export class Interaction {
   onOp: (op: Op, r: Result) => void = () => {};
   onEvent: (msg: string) => void = () => {};
   private tableInv = new THREE.Matrix4();
+  private tableQinv = new THREE.Quaternion();
 
   constructor(public state: TableState, private tableRoot: THREE.Object3D, public haptic: (h: HandName, amp: number, ms: number) => void) {
     const mk = (name: HandName): HandRt => ({
-      name, tracked: false, gripP: new THREE.Vector3(), gripQ: new THREE.Quaternion(), tipRaw: new THREE.Vector3(), tip: new THREE.Vector3(),
+      name, tracked: false, gripP: new THREE.Vector3(), gripQ: new THREE.Quaternion(), aimQ: new THREE.Quaternion(), tipRaw: new THREE.Vector3(), tip: new THREE.Vector3(),
       filter: new OneEuro3(TUNE.filterMinCutoff, TUNE.filterBeta), trig: false, grip: false, trigDown: false, trigUp: false, gripDown: false, gripUp: false,
       hover: null, held: null, flipPending: null, touching: false, surfaceY: 0, vel: new THREE.Vector3(), lastGripP: null,
       shakeDir: null, shakeFlips: [], shakeCooldown: 0, previewCard: null, previewSince: 0,
@@ -158,6 +161,7 @@ export class Interaction {
   step(input: InputFrame, dt: number, now: number) {
     this.tableRoot.updateMatrixWorld();
     this.tableInv.copy(this.tableRoot.matrixWorld).invert();
+    this.tableInv.decompose(new THREE.Vector3(), this.tableQinv, new THREE.Vector3());
     const m = new THREE.Matrix4().compose(input.headPos, input.headQuat, ONE).premultiply(this.tableInv);
     m.decompose(this.headP, this.headQ, new THREE.Vector3());
 
@@ -177,6 +181,7 @@ export class Interaction {
     h.tracked = f.tracked;
     const m = new THREE.Matrix4().compose(f.gripPos, f.gripQuat, ONE).premultiply(this.tableInv);
     m.decompose(h.gripP, h.gripQ, new THREE.Vector3());
+    h.aimQ.copy(this.tableQinv).multiply(f.aimQuat);
     if (f.tipPos) h.tipRaw.copy(f.tipPos).applyMatrix4(this.tableInv);
     else h.tipRaw.copy(tipOffset()).applyQuaternion(h.gripQ).add(h.gripP);
     h.filter.filter(h.tipRaw, dt, h.tip);
@@ -243,7 +248,7 @@ export class Interaction {
   private reachHeld(h: HandRt): Hover | null {
     const o = this.other(h);
     const d = o.held?.mode === 'grip' ? this.state.decklets[o.held.d] : undefined;
-    if (!d || d.layout.kind === 'grid') return null;
+    if (!d) return null;
     const e = deckletExtents(d);
     const l = h.tip.clone().applyMatrix4(deckletMatrix(d).invert());
     const r = TUNE.sessionReachM;
@@ -430,18 +435,18 @@ export class Interaction {
       this.gripMatrix(h).multiply(held.offset).decompose(p, q, new THREE.Vector3());
     } else {
       if (!held.upright) {
-        q.copy(h.gripQ).multiply(new THREE.Quaternion().setFromAxisAngle(X, -THREE.MathUtils.degToRad(TUNE.tiltDeg)));
+        q.copy(h.aimQ).multiply(new THREE.Quaternion().setFromAxisAngle(X, -THREE.MathUtils.degToRad(TUNE.tiltDeg)));
         p.copy(this.pinchCenter(h, q));
         const n = Z.clone().applyQuaternion(q);
         const toHead = this.headP.clone().sub(p).normalize();
         if (n.dot(toHead) > Math.cos(THREE.MathUtils.degToRad(TUNE.uprightDeg))) {
           // Finger emulation: once per pickup, spin the card to face the viewer, upright.
           const target = facing(p, this.headP);
-          held.upright = h.gripQ.clone().invert().multiply(target);
+          held.upright = h.aimQ.clone().invert().multiply(target);
           held.tween = { from: poseOf(d), t0: now };
         }
       }
-      if (held.upright) q.copy(h.gripQ).multiply(held.upright);
+      if (held.upright) q.copy(h.aimQ).multiply(held.upright);
       p.copy(this.pinchCenter(h, q));
     }
     if (held.tween) {
@@ -533,7 +538,8 @@ export class Interaction {
         // Rising ticks while pulling toward the commit point, then a firm click when it holds.
         const k = Math.floor(3 * (pull - TUNE.spreadStartM) / (TUNE.spreadCommitM - TUNE.spreadStartM));
         if (k > s.ticks && k < 3) { s.ticks = k; this.haptic('left', 0.15 + 0.1 * k, 10); this.haptic('right', 0.15 + 0.1 * k, 10); }
-        if (pull >= TUNE.spreadCommitM) {
+        // Commit only clear of the collapse distance, or it would collapse straight back.
+        if (pull >= TUNE.spreadCommitM && sep >= TUNE.collapseM + 0.04) {
           s.committed = true;
           this.haptic('left', 0.6, 35); this.haptic('right', 0.6, 35);
           this.onEvent('spread');

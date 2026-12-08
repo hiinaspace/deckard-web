@@ -66,6 +66,7 @@ export class FlatInput implements InputBackend {
       const h = out.hands[name];
       h.tracked = true;
       h.gripQuat.copy(q);
+      h.aimQuat.copy(q);
       h.tipPos = this.tips[name].clone();
       h.gripPos.copy(this.tips[name]).sub(tipOffset().applyQuaternion(q));
     }

@@ -12,7 +12,7 @@ async function boot(page: Page) {
   await page.waitForFunction(() => '__deckard' in window);
   await page.evaluate(() => (window as any).__deckard.loadFixture());
   return {
-    hand: (n: 'left' | 'right', s: { tip?: V3; trigger?: boolean; grip?: boolean; roll?: number }) =>
+    hand: (n: 'left' | 'right', s: { tip?: V3; trigger?: boolean; grip?: boolean; roll?: number; gripPitch?: number }) =>
       page.evaluate(([n, s]) => (window as any).__deckard.hand(n, s), [n, s] as const),
     frames: (k: number): Promise<S> => page.evaluate(k => (window as any).__deckard.frames(k), k),
     cellPos: (id: string, i = -1): Promise<V3> => page.evaluate(([id, i]) => (window as any).__deckard.cellPos(id, i), [id, i] as const),
@@ -266,4 +266,47 @@ test('a short pull fans the deck but snaps back on release; a long pull holds', 
   expect(pile(s).layout).toBe('grid');
   const ev: string[] = await page.evaluate(() => (window as any).__deckard.xr().events);
   expect(ev.filter(e => e === 'spread').length).toBe(1);
+});
+
+test('a spread held in one hand: the other grips near it (not on a card) and collapses it', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: [-0.2, 0.01, 0.04] });
+  await t.hand('left', { tip: [-0.25, 0.01, 0.04] });
+  await t.frames(40);
+  await t.hand('right', { grip: true }); await t.frames(3);
+  await t.hand('left', { grip: true }); await t.frames(3);
+  await t.hand('left', { tip: [-0.42, 0.15, 0.1] });
+  await t.hand('right', { tip: [-0.02, 0.15, 0.1] });
+  await t.frames(40);
+  await t.hand('left', { grip: false });
+  await t.hand('left', { tip: [-0.6, 0.3, 0.3] });
+  let s = await t.frames(20);
+  expect(pile(s).layout).toBe('grid');
+  expect(s.session).toBeNull();
+  // Below the spread's bottom edge, 5 cm clear of any card.
+  const c = await t.cellPos(pile(s).id, 0);
+  await t.hand('left', { tip: [c[0], c[1] - 0.088 / 2 - 0.05, c[2]] });
+  s = await t.frames(30);
+  expect(s.hands.left.hover?.d).toBe(pile(s).id);
+  await t.hand('left', { grip: true }); s = await t.frames(3);
+  expect(s.session).not.toBeNull();
+  await t.hand('left', { tip: [-0.08, 0.15, 0.1] });
+  await t.hand('right', { tip: [0.03, 0.15, 0.1] });
+  s = await t.frames(40);
+  expect(pile(s).layout).toBe('stack');
+});
+
+test('a drawn card is held from the pointing frame: upright and facing the player', async ({ page }) => {
+  const t = await boot(page);
+  // Grip -Z runs up the handle, as OpenXR defines it on Index-style controllers.
+  await t.hand('right', { tip: [0.225, 0.01, 0.04], gripPitch: 90 });
+  await t.frames(40);
+  await t.hand('right', { trigger: true, gripPitch: 90 }); await t.frames(4);
+  await t.hand('right', { tip: [0.1, 0.25, 0.25], gripPitch: 90 });
+  await t.frames(60);
+  // Card normal (local +Z) should point back toward the head, card up (local +Y) roughly up.
+  const r = await page.evaluate(() => (window as any).__deckard.heldAxes('right'));
+  expect(r.normal[2]).toBeGreaterThan(0.5);
+  expect(r.normal[1]).toBeGreaterThan(0.2); // tipped up toward the eyes, not face-down
+  expect(r.up[1]).toBeGreaterThan(0.5);
 });

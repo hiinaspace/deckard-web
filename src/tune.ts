@@ -13,7 +13,7 @@ export const TUNE = {
   spreadStartM: 0.03,
   spreadCommitM: 0.12,
   /** A committed spread collapses back to a stack when the hands come this close. */
-  collapseM: 0.1,
+  collapseM: 0.14, // fingertips; two controllers can't get much closer than ~10 cm
   tiltDeg: 30,
   uprightDeg: 30,
   tweenMs: 110,

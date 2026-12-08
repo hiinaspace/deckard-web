@@ -10,8 +10,13 @@ export interface HandFrame {
   tracked: boolean;
   gripPos: THREE.Vector3;
   gripQuat: THREE.Quaternion;
+  /** Pointing frame (WebXR target ray: -Z forward, +Y up). Grip space differs per controller:
+   *  OpenXR runs grip -Z along the fist, which is up the handle on Index-style controllers. */
+  aimQuat: THREE.Quaternion;
   trigger: boolean;
   grip: boolean;
+  /** Menu button (X/Y on the left controller, A/B on the right). */
+  menu: boolean;
   /** Set when the backend knows the fingertip directly (hand tracking, mouse). */
   tipPos?: THREE.Vector3;
 }
@@ -28,7 +33,7 @@ export interface InputBackend {
 }
 
 export function emptyFrame(): InputFrame {
-  const hand = (): HandFrame => ({ tracked: false, gripPos: new THREE.Vector3(), gripQuat: new THREE.Quaternion(), trigger: false, grip: false });
+  const hand = (): HandFrame => ({ tracked: false, gripPos: new THREE.Vector3(), gripQuat: new THREE.Quaternion(), aimQuat: new THREE.Quaternion(), trigger: false, grip: false, menu: false });
   return { headPos: new THREE.Vector3(0, 1.5, 0.4), headQuat: new THREE.Quaternion(), hands: { left: hand(), right: hand() } };
 }
 
@@ -49,6 +54,8 @@ function isTrackedHand(src: XRInputSource) {
 }
 
 export interface XRSourceProbe {
+  /** Grip and aim orientation as yaw/pitch/roll in degrees (YXZ), for checking axis conventions. */
+  gripYPR?: number[]; aimYPR?: number[];
   handedness: string; profiles: string[]; mapping?: string; hasHand: boolean; path: 'hand' | 'controller';
   buttons: { v: number; p: boolean; t: boolean }[]; axes: number[];
 }
@@ -58,7 +65,10 @@ export class XRInput implements InputBackend {
   /** What each input source reports right now (for remote debugging over CDP). */
   probe(): XRSourceProbe[] {
     const r3 = (x: number) => Math.round(x * 1000) / 1000;
+    const ypr = (q: THREE.Quaternion) => { const e = new THREE.Euler().setFromQuaternion(q, 'YXZ'); return [e.y, e.x, e.z].map(v => Math.round(THREE.MathUtils.radToDeg(v))); };
     return [...(this.session?.inputSources ?? [])].map(src => ({
+      gripYPR: src.handedness === 'left' || src.handedness === 'right' ? ypr(this.frameOut.hands[src.handedness].gripQuat) : undefined,
+      aimYPR: src.handedness === 'left' || src.handedness === 'right' ? ypr(this.frameOut.hands[src.handedness].aimQuat) : undefined,
       handedness: src.handedness, profiles: [...src.profiles], mapping: src.gamepad?.mapping, hasHand: !!src.hand,
       path: src.hand && isTrackedHand(src) ? 'hand' : 'controller',
       buttons: [...(src.gamepad?.buttons ?? [])].map(b => ({ v: r3(b.value), p: b.pressed, t: b.touched })),
@@ -87,6 +97,8 @@ export class XRInput implements InputBackend {
       if (src.handedness !== 'left' && src.handedness !== 'right') continue;
       const h = out.hands[src.handedness];
       this.sources[src.handedness] = src;
+      const aim = frame.getPose(src.targetRaySpace, ref);
+      if (aim) { const o = aim.transform.orientation; h.aimQuat.set(o.x, o.y, o.z, o.w); }
       // Some runtimes (SteamVR via Chromium) attach a hand skeleton to controllers too. Only a
       // real tracked hand, with no controller buttons, takes the pinch/curl path.
       if (src.hand && isTrackedHand(src)) {
@@ -103,6 +115,7 @@ export class XRInput implements InputBackend {
       const b = src.gamepad?.buttons;
       h.trigger = hyst(h.trigger, buttonValue(b?.[0]));
       h.grip = hyst(h.grip, buttonValue(b?.[1]));
+      h.menu = !!(b?.[4]?.pressed || b?.[5]?.pressed);
     }
     return out;
   }

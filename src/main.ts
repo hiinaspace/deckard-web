@@ -262,7 +262,7 @@ function summary() {
   };
 }
 
-interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?: boolean; roll?: number; yaw?: number }
+interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?: boolean; menu?: boolean; roll?: number; yaw?: number; /** Grip pitched up the handle vs. aim, like Index-style controllers (deg). */ gripPitch?: number }
 (window as unknown as { __deckard: unknown }).__deckard = {
   loadFixture,
   summary,
@@ -275,7 +275,10 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     if (s.grip !== undefined) h.grip = s.grip;
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, THREE.MathUtils.degToRad(s.yaw ?? 0), THREE.MathUtils.degToRad(s.roll ?? 0), 'YXZ'));
     q.premultiply(tableRoot.quaternion);
-    h.gripQuat.copy(q);
+    if (s.menu !== undefined) h.menu = s.menu;
+    h.aimQuat.copy(q);
+    h.gripQuat.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(s.gripPitch ?? 0)));
+    q.copy(h.gripQuat);
     if (s.tip) {
       tableRoot.updateMatrixWorld();
       const tipW = new THREE.Vector3(...s.tip).applyMatrix4(tableRoot.matrixWorld);
@@ -293,6 +296,15 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   haptics: () => scriptInput.haptics,
   /** Live XR input sources and the hand state interaction sees (use over CDP while in VR). */
   xr: () => ({ fps: Math.round(fps), presenting: renderer.xr.isPresenting, sources: xrInput.probe(), hands: Object.fromEntries(HANDS.map(n => [n, { tracked: ix.hands[n].tracked, trig: ix.hands[n].trig, grip: ix.hands[n].grip, hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null }])), events: eventLog.slice(-20) }),
+  /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */
+  heldAxes(name: HandName) {
+    const d = state.decklets[ix.hands[name].held?.d ?? ''];
+    if (!d) return null;
+    const q = new THREE.Quaternion(...d.quat);
+    const h = ix.hands[name];
+    const fwd = (q: THREE.Quaternion) => new THREE.Vector3(0, 0, -1).applyQuaternion(q).toArray().map(v => Math.round(v * 100) / 100);
+    return { normal: new THREE.Vector3(0, 0, 1).applyQuaternion(q).toArray(), up: new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray(), gripFwd: fwd(h.gripQ), aimFwd: fwd(h.aimQ), upright: !!ix.hands[name].held?.upright };
+  },
   /** Table-space center of grid cell i, or the decklet center. */
   cellPos(id: string, i = -1) {
     const d = state.decklets[id];
