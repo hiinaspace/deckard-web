@@ -11,5 +11,5 @@ export default defineConfig({
     baseURL: url,
     launchOptions: { executablePath: process.env.CHROMIUM_PATH, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
   },
-  webServer: { command: `npm run dev -- --port ${Number(port)} --strictPort`, url, reuseExistingServer: true },
+  webServer: { command: `npm run dev -- --port ${Number(port)} --strictPort --bypass-lock`, url, reuseExistingServer: true },
 });

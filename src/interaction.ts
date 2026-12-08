@@ -65,7 +65,7 @@ export interface HandRt {
   previewSince: number;
 }
 
-interface Session { d: string; first: HandName; grid: boolean }
+interface Session { d: string; first: HandName; grid: boolean; /** Told the player a face-down deck won't spread. */ refused?: boolean }
 
 export function poseOf(d: Decklet): Pose {
   return { p: new THREE.Vector3(...d.pos), q: new THREE.Quaternion(...d.quat) };
@@ -475,6 +475,13 @@ export class Interaction {
     const R = this.hands.right.tip;
     const sep = L.distanceTo(R);
     const canGrid = d.faceUp && d.cards.length > 1;
+    if (!s.grid && !canGrid && sep > TUNE.expandM && !s.refused && d.cards.length > 1) {
+      // Deckard rule: a face-down deck doesn't spread (turn it face-up to search). Say so with a
+      // double buzz instead of silently doing nothing.
+      s.refused = true;
+      for (const n of HANDS) { this.haptic(n, 0.7, 40); setTimeout(() => this.haptic(n, 0.7, 40), 120); }
+      this.onEvent('spread refused: deck is face-down');
+    }
     if (!s.grid && canGrid && sep > TUNE.expandM) {
       s.grid = true;
       this.haptic('left', 0.3, 20); this.haptic('right', 0.3, 20);

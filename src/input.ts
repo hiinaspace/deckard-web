@@ -37,7 +37,35 @@ function hyst(prev: boolean, value: number) {
   return prev ? value > 0.35 : value > 0.6;
 }
 
+/** Analog value, or 1 for a digital press that reports no value. */
+function buttonValue(b: GamepadButton | undefined) {
+  if (!b) return 0;
+  return Math.max(b.value, b.pressed ? 1 : 0);
+}
+
+function isTrackedHand(src: XRInputSource) {
+  if (src.profiles.some(p => p.includes('hand'))) return true;
+  return !src.gamepad || src.gamepad.buttons.length < 2;
+}
+
+export interface XRSourceProbe {
+  handedness: string; profiles: string[]; mapping?: string; hasHand: boolean; path: 'hand' | 'controller';
+  buttons: { v: number; p: boolean; t: boolean }[]; axes: number[];
+}
+
 export class XRInput implements InputBackend {
+  private session: XRSession | null = null;
+  /** What each input source reports right now (for remote debugging over CDP). */
+  probe(): XRSourceProbe[] {
+    const r3 = (x: number) => Math.round(x * 1000) / 1000;
+    return [...(this.session?.inputSources ?? [])].map(src => ({
+      handedness: src.handedness, profiles: [...src.profiles], mapping: src.gamepad?.mapping, hasHand: !!src.hand,
+      path: src.hand && isTrackedHand(src) ? 'hand' : 'controller',
+      buttons: [...(src.gamepad?.buttons ?? [])].map(b => ({ v: r3(b.value), p: b.pressed, t: b.touched })),
+      axes: [...(src.gamepad?.axes ?? [])].map(r3),
+    }));
+  }
+
   private frameOut = emptyFrame();
   private sources: Partial<Record<HandName, XRInputSource>> = {};
   constructor(private renderer: THREE.WebGLRenderer) {}
@@ -47,6 +75,7 @@ export class XRInput implements InputBackend {
     const ref = this.renderer.xr.getReferenceSpace();
     for (const h of Object.values(out.hands)) h.tracked = false;
     if (!frame || !ref) return out;
+    this.session = frame.session;
     const viewer = frame.getViewerPose(ref);
     if (viewer) {
       const t = viewer.transform;
@@ -58,7 +87,9 @@ export class XRInput implements InputBackend {
       if (src.handedness !== 'left' && src.handedness !== 'right') continue;
       const h = out.hands[src.handedness];
       this.sources[src.handedness] = src;
-      if (src.hand) {
+      // Some runtimes (SteamVR via Chromium) attach a hand skeleton to controllers too. Only a
+      // real tracked hand, with no controller buttons, takes the pinch/curl path.
+      if (src.hand && isTrackedHand(src)) {
         this.readHand(frame, ref, src.hand, h);
         continue;
       }
@@ -70,8 +101,8 @@ export class XRInput implements InputBackend {
       h.gripPos.set(t.position.x, t.position.y, t.position.z);
       h.gripQuat.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
       const b = src.gamepad?.buttons;
-      h.trigger = hyst(h.trigger, b?.[0]?.value ?? 0);
-      h.grip = hyst(h.grip, b?.[1]?.value ?? 0);
+      h.trigger = hyst(h.trigger, buttonValue(b?.[0]));
+      h.grip = hyst(h.grip, buttonValue(b?.[1]));
     }
     return out;
   }

@@ -74,7 +74,8 @@ ix.onOp = (op, r) => {
   opLog.push(op);
   if (!TEST) { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => localStorage.setItem(SAVE_KEY, JSON.stringify(state)), 300); }
 };
-ix.onEvent = msg => console.debug('event', msg);
+const eventLog: string[] = [];
+ix.onEvent = msg => { eventLog.push(msg); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); };
 
 function setState(s: TableState) {
   state = s;
@@ -246,6 +247,8 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     scriptInput.frame.headQuat.copy(camera.quaternion);
   },
   haptics: () => scriptInput.haptics,
+  /** Live XR input sources and the hand state interaction sees (use over CDP while in VR). */
+  xr: () => ({ sources: xrInput.probe(), hands: Object.fromEntries(HANDS.map(n => [n, { tracked: ix.hands[n].tracked, trig: ix.hands[n].trig, grip: ix.hands[n].grip, hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null }])), events: eventLog.slice(-20) }),
   /** Table-space center of grid cell i, or the decklet center. */
   cellPos(id: string, i = -1) {
     const d = state.decklets[id];
