@@ -50,6 +50,10 @@ const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.02, 5
 
 const tex = new Textures(renderer);
 tex.network = !params.has('offline');
+tex.onLoadsSettled = () => {
+  const l = tex.loads;
+  status(`Card images ready: ${l.done - l.failed} loaded (${l.cached} from this browser's cache)${l.failed ? `, ${l.failed} failed` : ''}.`);
+};
 const view = new TableView(tex);
 scene.add(view.root);
 const tableRoot = view.root;
@@ -83,9 +87,10 @@ debug.enabled = params.has('debug');
 
 // Per-browser settings that aren't sizes.
 const SETTINGS_KEY = 'deckard-web:settings:v1';
-const settings: { sound: boolean } = { sound: true, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
+const settings: { sound: boolean; vrScale: number } = { sound: true, vrScale: 1, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
 const saveSettings = () => { if (!TEST) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); };
 
+let sessionScale = 1;
 let clearArmed = -1;
 const clearIsArmed = () => clearArmed >= 0 && clock - clearArmed < 3000;
 const menu = new WristMenu([
@@ -105,6 +110,16 @@ const menu = new WristMenu([
   { label: () => `Debug: ${debug.enabled ? 'on' : 'off'}`, act: () => { debug.enabled = !debug.enabled; menu.refresh(); } },
   { label: () => `Sound: ${settings.sound ? 'on' : 'off'}`, act: () => { settings.sound = !settings.sound; saveSettings(); menu.refresh(); } },
   {
+    // Render resolution relative to the runtime's recommendation; applies when VR next starts.
+    label: () => `VR res ${settings.vrScale}×${renderer.xr.isPresenting && settings.vrScale !== sessionScale ? ' (re-enter)' : ''}`,
+    act: () => {
+      const steps = [1, 1.25, 1.5, 0.8];
+      settings.vrScale = steps[(steps.indexOf(settings.vrScale) + 1) % steps.length];
+      saveSettings(); menu.refresh();
+    },
+  },
+  {
+    span: 2,
     label: () => (renderer.xr.isPresenting ? 'Exit VR' : 'Close menu'),
     act: () => { if (renderer.xr.isPresenting) void renderer.xr.getSession()?.end(); else menu.close(); },
   },
@@ -136,6 +151,7 @@ function setState(s: TableState) {
 const tabledQ = () => [TABLE_BASE_Q.x, TABLE_BASE_Q.y, TABLE_BASE_Q.z, TABLE_BASE_Q.w] as [number, number, number, number];
 
 function spawnDeck(defs: CardDef[], deck: string[], x: number, faceUp: boolean, shuffle: boolean) {
+  tex.preload(defs);
   return ix.dispatch({ t: 'spawn', defs, deck, faceUp, shuffle, pos: [x, 0.0002, 0.04], quat: tabledQ(), tabled: true });
 }
 
@@ -240,7 +256,12 @@ async function setupVR() {
   vrButton.textContent = 'Enter VR';
   vrButton.addEventListener('click', async () => {
     const session = await navigator.xr!.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
+    sessionScale = settings.vrScale;
+    renderer.xr.setFramebufferScaleFactor(sessionScale);
     await renderer.xr.setSession(session);
+    const native = XRWebGLLayer.getNativeFramebufferScaleFactor?.(session);
+    const vp = renderer.xr.getCamera().cameras[0]?.viewport;
+    logEvent(`xr scale ${sessionScale}× (native ${native?.toFixed(2) ?? '?'})${vp ? ` eye ${vp.z}x${vp.w}` : ''}`);
     session.addEventListener('end', () => { ix.reset(); logEvent('xr session end'); });
     // On the Steam Frame, taking the headset off and on can leave a blank world with no way back
     // to the page. Log visibility so we can see what the runtime does.
@@ -358,6 +379,8 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   menu: () => ({ open: menu.open, by: menu.openedBy, settings: { ...settings }, sizes: { card: sizes.card, preview: sizes.preview } }),
   menuButton: (prefix: string) => menu.buttonPos(prefix),
   menuKey: () => menu.toggleTable(),
+  loadDecklist: (text?: string) => loadDeck(text ?? deckText.value),
+  tune: TUNE,
   /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */
   heldAxes(name: HandName) {
     const d = state.decklets[ix.hands[name].held?.d ?? ''];

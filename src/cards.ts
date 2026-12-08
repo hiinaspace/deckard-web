@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CardDef } from './table';
+import { TUNE } from './tune';
 
 // Card data: decklist parsing, Scryfall resolution (MTG only; Scryfall's terms keep its data
 // to Magic), an offline fixture deck, and textures with placeholders until images arrive.
@@ -28,20 +29,42 @@ interface ScryCard {
 
 export function defFromScryfall(c: ScryCard): CardDef {
   const faces = c.card_faces?.every(f => f.image_uris)
-    ? c.card_faces.map(f => ({ name: f.name, img: f.image_uris!.normal, imgLarge: f.image_uris!.large }))
-    : [{ name: c.name, img: c.image_uris?.normal, imgLarge: c.image_uris?.large }];
+    ? c.card_faces.map(f => ({ name: f.name, img: f.image_uris!.large, imgLarge: f.image_uris!.png }))
+    : [{ name: c.name, img: c.image_uris?.large, imgLarge: c.image_uris?.png }];
   return { key: c.id, name: c.name, layout: c.layout, faces };
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+// Resolved cards are kept per browser for a month, so reloading a deck makes no API calls.
+const SCRY_KEY = 'deckard-web:scryfall:v1';
+const SCRY_TTL = 30 * 24 * 3600 * 1000;
+type ScryCache = Record<string, { t: number; c: ScryCard }>;
+function readScryCache(): ScryCache {
+  try { return JSON.parse(localStorage.getItem(SCRY_KEY) ?? '{}') as ScryCache; } catch { return {}; }
+}
+function trim(c: ScryCard): ScryCard {
+  const uris = (u?: Record<string, string>) => (u ? { large: u.large, png: u.png } : undefined);
+  return {
+    id: c.id, name: c.name, layout: c.layout, set: c.set, collector_number: c.collector_number, image_uris: uris(c.image_uris),
+    card_faces: c.card_faces?.map(f => ({ name: f.name, image_uris: uris(f.image_uris) })),
+  };
+}
+
 /** Resolve a decklist through /cards/collection (75 ids a request, 2 requests a second). */
 export async function resolveDeck(lines: DeckLine[], status: (s: string) => void = () => {}) {
   const unique = new Map<string, DeckLine>();
   for (const l of lines) unique.set(l.set && l.num ? `${l.set}/${l.num}` : l.name.toLowerCase(), l);
-  const entries = [...unique.entries()];
+  const cache = readScryCache();
+  const now = Date.now();
   const found = new Map<string, ScryCard>();
+  for (const [key] of unique) {
+    const hit = cache[key];
+    if (hit && now - hit.t < SCRY_TTL && (hit.c.image_uris?.png || hit.c.card_faces?.[0]?.image_uris?.png)) found.set(key, hit.c);
+  }
+  const entries = [...unique.entries()].filter(([k]) => !found.has(k));
   const missing: string[] = [];
+  if (!entries.length) status(`All ${unique.size} cards known from earlier loads.`);
   for (let i = 0; i < entries.length; i += 75) {
     if (i) await sleep(550);
     status(`Looking up cards ${i + 1}–${Math.min(i + 75, entries.length)} of ${entries.length} on Scryfall…`);
@@ -59,9 +82,12 @@ export async function resolveDeck(lines: DeckLine[], status: (s: string) => void
         l.set && l.num
           ? c.set === l.set && c.collector_number === l.num
           : c.name.toLowerCase() === l.name.toLowerCase() || c.card_faces?.[0]?.name.toLowerCase() === l.name.toLowerCase());
-      if (c) found.set(key, c);
-      else missing.push(l.name);
+      if (c) { found.set(key, c); cache[key] = { t: now, c: trim(c) }; } else missing.push(l.name);
     }
+  }
+  if (entries.length) {
+    for (const k of Object.keys(cache)) if (now - cache[k].t > SCRY_TTL) delete cache[k];
+    try { localStorage.setItem(SCRY_KEY, JSON.stringify(cache)); } catch { /* full: skip caching */ }
   }
   const defs = new Map<string, CardDef>();
   const deck: string[] = [];
@@ -111,10 +137,15 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, x: number, y: number,
   ctx.fillText(line, x, y);
 }
 
-function faceCanvas(name: string, sub: string) {
+// Placeholders are drawn at the size of the image that will replace them (Scryfall large and png),
+// so the texture keeps its size when the download lands.
+const SIZES = { N: [672, 936], L: [745, 1040] } as const;
+
+function faceCanvas(name: string, sub: string, [w, h]: readonly [number, number]) {
   const c = document.createElement('canvas');
-  c.width = 488; c.height = 680;
+  c.width = w; c.height = h;
   const g = c.getContext('2d')!;
+  g.scale(w / 488, h / 680);
   const hue = hashHue(name);
   g.fillStyle = '#111'; g.fillRect(0, 0, 488, 680);
   g.fillStyle = `hsl(${hue} 35% 72%)`; g.fillRect(18, 18, 452, 644);
@@ -138,13 +169,30 @@ function backCanvas() {
   return c;
 }
 
+const IMAGE_CACHE = 'deckard-card-images-v1';
+
+/** Fetch an image through the Cache API (when the page is a secure context) and decode it. */
+async function fetchImage(url: string): Promise<{ img: ImageBitmap; cached: boolean }> {
+  const store = 'caches' in self ? await caches.open(IMAGE_CACHE).catch(() => null) : null;
+  let res = await store?.match(url);
+  const cached = !!res;
+  if (!res) {
+    res = await fetch(url, { mode: 'cors' });
+    if (!res.ok) throw new Error(`${res.status}`);
+    if (store) await store.put(url, res.clone()).catch(() => {});
+  }
+  return { img: await createImageBitmap(await res.blob()), cached };
+}
+
 export class Textures {
   readonly back: THREE.Texture;
   private cache = new Map<string, THREE.Texture>();
   private mats = new Map<THREE.Texture, THREE.MeshStandardMaterial>();
-  private loader = new THREE.ImageLoader().setCrossOrigin('anonymous');
   /** Set false in tests to keep everything offline. */
   network = true;
+  /** Image loads: started, finished, of which from the browser cache, failed. */
+  readonly loads = { started: 0, done: 0, cached: 0, failed: 0 };
+  onLoadsSettled: () => void = () => {};
 
   constructor(private renderer: THREE.WebGLRenderer) {
     this.back = this.prep(new THREE.CanvasTexture(backCanvas()));
@@ -160,16 +208,38 @@ export class Textures {
     if (!def) return this.back;
     const f = def.faces[Math.min(face, def.faces.length - 1)];
     const url = large ? f.imgLarge ?? f.img : f.img;
-    const key = `${def.key}|${face}|${url ? (large ? 'L' : 'N') : 'P'}`;
+    const size = large ? 'L' : 'N';
+    const key = `${def.key}|${face}|${url ? size : 'P'}`;
     let t = this.cache.get(key);
     if (t) return t;
-    t = this.prep(new THREE.CanvasTexture(faceCanvas(f.name, def.faces.length > 1 ? `${def.layout} · face ${face + 1}/${def.faces.length}` : def.layout)));
+    const canvas = faceCanvas(f.name, def.faces.length > 1 ? `${def.layout} · face ${face + 1}/${def.faces.length}` : def.layout, SIZES[size]);
+    t = this.prep(new THREE.CanvasTexture(canvas));
     this.cache.set(key, t);
     if (url && this.network) {
       const tex = t;
-      this.loader.load(url, img => { tex.image = img; tex.needsUpdate = true; }, undefined, e => console.warn('card image', url, e));
+      this.loads.started++;
+      fetchImage(url)
+        .then(({ img, cached }) => {
+          // Draw into the placeholder canvas: same texture size and orientation, just new pixels.
+          canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+          img.close();
+          tex.needsUpdate = true;
+          if (cached) this.loads.cached++;
+        })
+        .catch(e => { this.loads.failed++; console.warn('card image', url, e); })
+        .finally(() => { this.loads.done++; if (this.loads.done === this.loads.started) this.onLoadsSettled(); });
     }
     return t;
+  }
+
+  /** Start fetching every face of these cards, so drawn cards show their art at once. */
+  preload(defs: CardDef[]) {
+    for (const d of defs) d.faces.forEach((_, i) => this.face(d, i));
+  }
+
+  /** Unlit and not tone-mapped, for the preview: the card's own colours at full brightness. */
+  flat(t: THREE.Texture) {
+    return new THREE.MeshBasicMaterial({ map: t, depthTest: false, transparent: true, toneMapped: false });
   }
 
   material(t: THREE.Texture) {
@@ -177,6 +247,13 @@ export class Textures {
     if (!m) {
       // Glossy card stock: lit, with soft reflections from the scene environment.
       m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.38, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+      // Sample one notch sharper than the GPU's mip choice: card text stays readable at arm's
+      // length, where trilinear filtering would already blur it.
+      m.onBeforeCompile = sh => {
+        sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>',
+          THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', `texture2D( map, vMapUv, ${TUNE.texBias.toFixed(2)} )`));
+      };
+      m.customProgramCacheKey = () => `card-bias${TUNE.texBias}`;
       this.mats.set(t, m);
     }
     return m;

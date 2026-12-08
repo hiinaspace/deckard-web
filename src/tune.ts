@@ -24,6 +24,8 @@ export const TUNE = {
   previewDY: -0.04,
   /** Preview card height in meters (the "preview size" setting scales this). */
   previewHeight: 0.3,
+  /** Mip LOD bias for card faces on the table (negative is sharper). */
+  texBias: -0.5,
   shakeSpeed: 0.55,
   shakeReversals: 3,
   shakeWindowMs: 900,

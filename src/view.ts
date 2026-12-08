@@ -248,15 +248,20 @@ export class HandsView {
       const n = src.layout.kind === 'grid' ? 1 : src.cards.length;
       const key = `${item.card}|${inst.face}|${n}|${hU}`;
       if (pn.key !== key) {
+        for (const c of pn.faces.children) ((c as THREE.Mesh).material as THREE.Material).dispose();
         pn.faces.clear();
+        // Split cards read sideways: turn the preview a quarter clockwise.
+        const sideways = def.layout === 'split';
+        const cellW = sideways ? hU : wU;
         faces.forEach((f, i) => {
-          const m = new THREE.Mesh(geo().unit, new THREE.MeshBasicMaterial({ map: this.tex.face(def, f, true), depthTest: false, transparent: true }));
+          const m = new THREE.Mesh(geo().unit, this.tex.flat(this.tex.face(def, f, true)));
           m.renderOrder = 20;
           m.scale.setScalar(hU / 0.088);
-          m.position.x = (i - (faces.length - 1) / 2) * wU * 1.04;
+          if (sideways) m.rotation.z = -Math.PI / 2;
+          m.position.x = (i - (faces.length - 1) / 2) * cellW * 1.04;
           pn.faces.add(m);
         });
-        const totalW = faces.length * wU * 1.04;
+        const totalW = faces.length * cellW * 1.04;
         (pn.count.material as THREE.MeshBasicMaterial).map?.dispose();
         (pn.count.material as THREE.MeshBasicMaterial).map = n > 1 ? countTexture(n) : null;
         (pn.count.material as THREE.MeshBasicMaterial).needsUpdate = true;
