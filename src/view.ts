@@ -68,10 +68,17 @@ export class TableView {
     this.hilites = { left: mk('left'), right: mk('right') };
   }
 
-  sync(state: TableState, ix: Interaction) {
+  /** Shown pose per decklet, eased toward the state pose when no hand holds it (kept across rebuilds). */
+  private shown = new Map<string, { p: THREE.Vector3; q: THREE.Quaternion }>();
+
+  /** Where a decklet is drawn right now (table space), for tests. */
+  shownPos(id: string) { return this.shown.get(id)?.p.toArray() ?? null; }
+
+  sync(state: TableState, ix: Interaction, dt = 0) {
     for (const [id, node] of this.nodes) {
-      if (!state.decklets[id]) { this.root.remove(node.group); this.nodes.delete(id); }
+      if (!state.decklets[id]) { this.root.remove(node.group); this.nodes.delete(id); this.shown.delete(id); }
     }
+    const ease = 1 - Math.exp(-dt * TUNE.settleRate);
     for (const d of Object.values(state.decklets)) {
       let node = this.nodes.get(d.id);
       const kind = `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`;
@@ -81,9 +88,21 @@ export class TableView {
         this.nodes.set(d.id, node);
         this.root.add(node.group);
       }
-      node.group.position.set(...d.pos);
-      node.group.quaternion.set(...d.quat);
-      if (d.tapped) node.group.quaternion.multiply(TAP_Q);
+      const tp = new THREE.Vector3(...d.pos);
+      const tq = new THREE.Quaternion(...d.quat);
+      if (d.tapped) tq.multiply(TAP_Q);
+      let sh = this.shown.get(d.id);
+      if (!sh || ix.heldBy(d.id) || dt <= 0) {
+        sh = { p: tp, q: tq };
+        this.shown.set(d.id, sh);
+      } else {
+        // Set-down cards settle onto the table and taps turn, rather than jumping.
+        sh.p.lerp(tp, ease);
+        sh.q.slerp(tq, ease);
+        if (sh.p.distanceToSquared(tp) < 1e-8 && sh.q.angleTo(tq) < 1e-3) { sh.p.copy(tp); sh.q.copy(tq); }
+      }
+      node.group.position.copy(sh.p);
+      node.group.quaternion.copy(sh.q);
       if (d.layout.kind === 'grid') {
         const cells = deckletCells(d);
         node.cardMeshes.forEach((m, i) => m.position.set(cells[i].x, cells[i].y, i * GRID_DZ));

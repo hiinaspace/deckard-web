@@ -26,6 +26,8 @@ export const TUNE = {
   previewHeight: 0.3,
   /** Mip LOD bias for card faces on the table (negative is sharper). */
   texBias: -0.5,
+  /** How fast a set-down decklet eases onto its resting pose (1/s). */
+  settleRate: 22,
   shakeSpeed: 0.55,
   shakeReversals: 3,
   shakeWindowMs: 900,

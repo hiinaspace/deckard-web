@@ -11,6 +11,7 @@ import { tipOffset, TUNE } from './tune';
 import { HandsView, TableView } from './view';
 import { DebugView, type LogEntry } from './debug';
 import { WristMenu } from './menu';
+import { Sound, type SoundKind } from './sound';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
@@ -88,7 +89,29 @@ debug.enabled = params.has('debug');
 // Per-browser settings that aren't sizes.
 const SETTINGS_KEY = 'deckard-web:settings:v1';
 const settings: { sound: boolean; vrScale: number } = { sound: true, vrScale: 1, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
-const saveSettings = () => { if (!TEST) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); };
+const saveSettings = () => { if (!TEST) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); sound.enabled = settings.sound; };
+
+const sound = new Sound();
+sound.enabled = settings.sound;
+// Browsers start audio only from a user gesture.
+for (const ev of ['pointerdown', 'keydown'] as const) addEventListener(ev, () => sound.unlock());
+const worldAt = (p: ArrayLike<number> | THREE.Vector3) => (p instanceof THREE.Vector3 ? p.clone() : new THREE.Vector3(p[0], p[1], p[2])).applyMatrix4(tableRoot.matrixWorld);
+const handsMid = () => ix.hands.left.tip.clone().add(ix.hands.right.tip).multiplyScalar(0.5);
+const OP_SOUND: Partial<Record<Op['t'], SoundKind>> = { draw: 'draw', merge: 'merge', tap: 'tap', flipFace: 'flip', turnOver: 'flip', shuffle: 'shuffle' };
+function opSound(op: Op) {
+  if (op.t === 'place') { if (op.tabled) sound.play('place', worldAt(op.pos)); return; }
+  const kind = OP_SOUND[op.t];
+  if (!kind) return;
+  const id = 'd' in op ? op.d : 'from' in op ? op.from : 'dst' in op ? op.dst : undefined;
+  const d = id ? state.decklets[id] : undefined;
+  sound.play(kind, d ? worldAt(d.pos) : undefined);
+}
+function eventSound(msg: string) {
+  if (msg === 'spread') sound.play('spread', worldAt(handsMid()));
+  else if (msg === 'collapse' || /^session end .*grid=true committed=false/.test(msg)) sound.play('collapse', worldAt(handsMid()));
+  else if (msg.startsWith('spread refused')) sound.play('refuse', worldAt(handsMid()));
+  else if (msg.startsWith('menu: ')) sound.play('click', worldAt(menu.group.position));
+}
 
 let sessionScale = 1;
 let clearArmed = -1;
@@ -135,10 +158,11 @@ let saveTimer = 0;
 ix.onOp = (op, r) => {
   if (!r.ok) { console.debug('op refused', op.t, r.why); return; }
   opLog.push(op);
+  opSound(op);
   if (!TEST) { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => localStorage.setItem(SAVE_KEY, JSON.stringify(state)), 300); }
 };
 const eventLog: LogEntry[] = [];
-function logEvent(msg: string) { eventLog.push({ t: clock, msg }); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); }
+function logEvent(msg: string) { eventSound(msg); eventLog.push({ t: clock, msg }); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); }
 ix.onEvent = logEvent;
 menu.onEvent = logEvent;
 
@@ -255,6 +279,7 @@ async function setupVR() {
   vrButton.disabled = false;
   vrButton.textContent = 'Enter VR';
   vrButton.addEventListener('click', async () => {
+    sound.unlock();
     const session = await navigator.xr!.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
     sessionScale = settings.vrScale;
     renderer.xr.setFramebufferScaleFactor(sessionScale);
@@ -309,7 +334,8 @@ function step(dt: number, frame?: XRFrame) {
   ix.step(input, dt, clock);
   if (clearArmed >= 0 && !clearIsArmed()) { clearArmed = -1; menu.refresh(); }
   maybeRecenter(clock);
-  view.sync(state, ix);
+  view.sync(state, ix, dt);
+  sound.setListener(camera.getWorldPosition(new THREE.Vector3()), camera.getWorldQuaternion(new THREE.Quaternion()));
   hands.update(state, ix, clock, renderer.xr.isPresenting);
   debug.update(state, ix, clock, eventLog, `${Math.round(fps)} fps${renderer.xr.isPresenting ? ' xr' : ''}`, renderer.xr.isPresenting);
 }
@@ -379,6 +405,9 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   menu: () => ({ open: menu.open, by: menu.openedBy, settings: { ...settings }, sizes: { card: sizes.card, preview: sizes.preview } }),
   menuButton: (prefix: string) => menu.buttonPos(prefix),
   menuKey: () => menu.toggleTable(),
+  sounds: () => [...sound.played],
+  playSound: (k: SoundKind) => { sound.play(k, worldAt([0, 0, 0])); return (sound as unknown as { ctx: AudioContext | null }).ctx?.state ?? 'none'; },
+  shownPos: (id: string) => view.shownPos(id),
   loadDecklist: (text?: string) => loadDeck(text ?? deckText.value),
   tune: TUNE,
   /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */

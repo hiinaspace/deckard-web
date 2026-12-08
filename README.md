@@ -17,9 +17,15 @@ try and to hack on. Single player for now; peer-to-peer multiplayer is planned.
   table to place it face-down.
 - Hovering a face-up card shows a large preview.
 - Hold both grips and both triggers for 1.5 s to move the table to your hands.
+- The menu button (X/Y or A/B) opens a menu above that hand; point at it with the other hand and
+  pull the trigger. It has card and preview size, deck loading, clear table, debug view, sound,
+  VR resolution and exit.
 
 **Desktop.** The mouse is one hand: left click = trigger, right click = grip, Q = switch hands
-(the other one stays where it is and keeps holding), wheel = lift the hand.
+(the other one stays where it is and keeps holding), wheel = lift the hand, M = the same menu
+laid on the table, G = debug view (also `?debug`).
+
+Card images and Scryfall lookups are cached in the browser, so reloading a deck is offline-fast.
 
 ## Run it
 
