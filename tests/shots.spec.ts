@@ -33,4 +33,8 @@ test('scenes', async ({ page }) => {
   await hand('right', { tip: [0.04, 0.2, 0.12] as V3 });
   await frames(60);
   await page.screenshot({ path: 'shots/4-spread-grid.png' });
+  await d('debug', true);
+  await hand('left', { tip: [-0.3, 0.2, 0.12] as V3 });
+  await frames(30);
+  await page.screenshot({ path: 'shots/5-debug.png' });
 });

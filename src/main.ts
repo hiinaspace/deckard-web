@@ -9,6 +9,7 @@ import { GRID_DZ } from './dims';
 import { emptyTable, type CardDef, type Op, type TableState } from './table';
 import { tipOffset, TUNE } from './tune';
 import { HandsView, TableView } from './view';
+import { DebugView, type LogEntry } from './debug';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
@@ -75,6 +76,9 @@ const backend = (): InputBackend => (renderer.xr.isPresenting ? xrInput : TEST ?
 const ix = new Interaction(state, tableRoot, (h, amp, ms) => backend().haptic(h, amp, ms));
 const hands = new HandsView(tex);
 tableRoot.add(hands.group);
+const debug = new DebugView();
+tableRoot.add(debug.group);
+debug.enabled = params.has('debug');
 
 const statusEl = document.getElementById('status')!;
 const status = (s: string) => { statusEl.textContent = s; };
@@ -85,8 +89,9 @@ ix.onOp = (op, r) => {
   opLog.push(op);
   if (!TEST) { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => localStorage.setItem(SAVE_KEY, JSON.stringify(state)), 300); }
 };
-const eventLog: string[] = [];
-ix.onEvent = msg => { eventLog.push(msg); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); };
+const eventLog: LogEntry[] = [];
+function logEvent(msg: string) { eventLog.push({ t: clock, msg }); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); }
+ix.onEvent = logEvent;
 
 function setState(s: TableState) {
   state = s;
@@ -174,6 +179,7 @@ function applySizes(card: number, preview: number) {
   applySizes(Number(cardIn.value), Number(prevIn.value));
 }
 flatInput.onSwitch = h => { activeEl.textContent = h; };
+addEventListener('keydown', e => { if (e.key === 'g' || e.key === 'G') debug.enabled = !debug.enabled; });
 
 const vrButton = document.getElementById('vr') as HTMLButtonElement;
 async function setupVR() {
@@ -185,11 +191,11 @@ async function setupVR() {
   vrButton.addEventListener('click', async () => {
     const session = await navigator.xr!.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
     await renderer.xr.setSession(session);
-    session.addEventListener('end', () => { ix.reset(); eventLog.push('xr session end'); });
+    session.addEventListener('end', () => { ix.reset(); logEvent('xr session end'); });
     // On the Steam Frame, taking the headset off and on can leave a blank world with no way back
     // to the page. Log visibility so we can see what the runtime does.
-    session.addEventListener('visibilitychange', () => { eventLog.push(`xr visibility ${session.visibilityState}`); });
-    eventLog.push('xr session start');
+    session.addEventListener('visibilitychange', () => { logEvent(`xr visibility ${session.visibilityState}`); });
+    logEvent('xr session start');
   });
 }
 void setupVR();
@@ -233,6 +239,7 @@ function step(dt: number, frame?: XRFrame) {
   maybeRecenter(clock);
   view.sync(state, ix);
   hands.update(state, ix, clock, renderer.xr.isPresenting);
+  debug.update(state, ix, clock, eventLog, `${Math.round(fps)} fps${renderer.xr.isPresenting ? ' xr' : ''}`, renderer.xr.isPresenting);
 }
 
 let fps = 0;
@@ -295,7 +302,8 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   },
   haptics: () => scriptInput.haptics,
   /** Live XR input sources and the hand state interaction sees (use over CDP while in VR). */
-  xr: () => ({ fps: Math.round(fps), presenting: renderer.xr.isPresenting, sources: xrInput.probe(), hands: Object.fromEntries(HANDS.map(n => [n, { tracked: ix.hands[n].tracked, trig: ix.hands[n].trig, grip: ix.hands[n].grip, hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null }])), events: eventLog.slice(-20) }),
+  xr: () => ({ fps: Math.round(fps), presenting: renderer.xr.isPresenting, sources: xrInput.probe(), hands: Object.fromEntries(HANDS.map(n => [n, { tracked: ix.hands[n].tracked, trig: ix.hands[n].trig, grip: ix.hands[n].grip, hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null }])), events: eventLog.slice(-20).map(e => e.msg) }),
+  debug(on = true) { debug.enabled = on; },
   /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */
   heldAxes(name: HandName) {
     const d = state.decklets[ix.hands[name].held?.d ?? ''];

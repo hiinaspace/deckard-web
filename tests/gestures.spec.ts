@@ -227,9 +227,8 @@ test('pulling apart a face-down deck buzzes both hands and says why', async ({ p
   await t.hand('left', { tip: [0.0, 0.2, 0.1] });
   await t.hand('right', { tip: [0.4, 0.2, 0.1] });
   await t.frames(50);
-  await page.waitForTimeout(200);
-  const buzz = await page.evaluate(() => (window as any).__deckard.haptics().filter((h: any) => h.amp === 0.7).length);
-  expect(buzz).toBe(4);
+  // The second buzz of each pair comes from a timer, so poll rather than sleep.
+  await expect.poll(() => page.evaluate(() => (window as any).__deckard.haptics().filter((h: any) => h.amp === 0.7).length)).toBe(4);
   const ev = await page.evaluate(() => (window as any).__deckard.xr().events);
   expect(ev).toContain('spread refused: deck is face-down');
 });
