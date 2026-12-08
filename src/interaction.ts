@@ -65,7 +65,7 @@ export interface HandRt {
   previewSince: number;
 }
 
-interface Session { d: string; first: HandName; grid: boolean; /** Told the player a face-down deck won't spread. */ refused?: boolean }
+interface Session { d: string; first: HandName; grid: boolean; maxSep: number; /** Told the player a face-down deck won't spread. */ refused?: boolean }
 
 export function poseOf(d: Decklet): Pose {
   return { p: new THREE.Vector3(...d.pos), q: new THREE.Quaternion(...d.quat) };
@@ -297,6 +297,7 @@ export class Interaction {
   private presses(h: HandRt, now: number) {
     const o = this.other(h);
     if (h.gripDown) {
+      this.onEvent(`${h.name} grip down: hover=${h.hover?.d ?? '-'} held=${h.held ? `${h.held.d}/${h.held.mode}` : '-'} other=${o.held ? `${o.held.d}/${o.held.mode}` : '-'}`);
       if (h.held?.mode === 'pinch') {
         const d = this.state.decklets[h.held.d];
         if (d) {
@@ -464,7 +465,8 @@ export class Interaction {
     oh.tween = null;
     oh.offset = this.latchOffset(o, d);
     h.held = { d: d.id, mode: 'grip', offset: this.latchOffset(h, d), pending: false, downAt: now, downTip: h.tip.clone(), tween: null, upright: null };
-    this.session = { d: d.id, first: o.name, grid: d.layout.kind === 'grid' };
+    this.session = { d: d.id, first: o.name, grid: d.layout.kind === 'grid', maxSep: 0 };
+    this.onEvent(`session start ${d.id} (${d.cards.length} cards, ${d.faceUp ? 'face-up' : 'face-down'}) sep=${this.hands.left.tip.distanceTo(this.hands.right.tip).toFixed(3)}`);
     this.haptic(h.name, 0.3, 20);
   }
 
@@ -473,6 +475,7 @@ export class Interaction {
     this.session = null;
     const d = this.state.decklets[s.d];
     h.held = null;
+    this.onEvent(`session end by ${h.name}: maxSep=${s.maxSep.toFixed(3)} grid=${s.grid}`);
     const r = this.other(h);
     if (!d || !r.held) return;
     r.held.offset = this.latchOffset(r, d);
@@ -488,6 +491,7 @@ export class Interaction {
     const L = this.hands.left.tip;
     const R = this.hands.right.tip;
     const sep = L.distanceTo(R);
+    s.maxSep = Math.max(s.maxSep, sep);
     const canGrid = d.faceUp && d.cards.length > 1;
     if (!s.grid && !canGrid && sep > TUNE.expandM && !s.refused && d.cards.length > 1) {
       // Deckard rule: a face-down deck doesn't spread (turn it face-up to search). Say so with a

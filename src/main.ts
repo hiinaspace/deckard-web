@@ -148,7 +148,11 @@ async function setupVR() {
   vrButton.addEventListener('click', async () => {
     const session = await navigator.xr!.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
     await renderer.xr.setSession(session);
-    session.addEventListener('end', () => ix.reset());
+    session.addEventListener('end', () => { ix.reset(); eventLog.push('xr session end'); });
+    // On the Steam Frame, taking the headset off and on can leave a blank world with no way back
+    // to the page. Log visibility so we can see what the runtime does.
+    session.addEventListener('visibilitychange', () => { eventLog.push(`xr visibility ${session.visibilityState}`); });
+    eventLog.push('xr session start');
   });
 }
 void setupVR();
