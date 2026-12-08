@@ -25,7 +25,7 @@ try and to hack on. Single player for now; peer-to-peer multiplayer is planned.
 
 ```sh
 npm install
-npm run dev     # then open http://127.0.0.1:5173
+npm run dev     # then open http://127.0.0.1:5174
 ```
 
 Add `?offline` to use a built-in test deck with no network. In a headset browser, open the page

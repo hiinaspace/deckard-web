@@ -13,7 +13,8 @@ implementation details, sync workarounds and descriptions are not. Don't port Ud
 ```sh
 nix develop            # node 24 + chromium, sets CHROMIUM_PATH
 npm install
-npm run dev            # http://127.0.0.1:5173  (?offline = fixture deck, no network)
+npm run dev            # http://127.0.0.1:5174  (?offline = fixture deck, no network)
+npm run frame          # fixed build on :5173 for the headset; rebuild to update it
 npm run build          # tsc + vite
 npm run verify         # Playwright gesture tests in ?test mode
 SHOTS=1 npx playwright test shots   # renders scripted scenes to shots/ for a human look
@@ -61,7 +62,9 @@ dev dependency for an XR-path smoke test; not wired yet).
 The Frame runs Chromium (flatpak, aarch64) via `tools/frame/webxr-browser`, added to Steam as
 "WebXR Browser", with DevTools on port 9222.
 
-1. `npm run dev` here; the owner starts "WebXR Browser" on the Frame.
+1. `npm run frame` here (a fixed build: editing files doesn't reload the headset's page and
+   throw the owner out of VR; rerun it to ship a change). The owner starts "WebXR Browser".
+   Develop against `npm run dev` on :5174 meanwhile.
 2. `tools/frame/up.sh` (reverse-tunnels 5173, forwards 9222; `DECKARD_FRAME=user@host`).
 3. `uv run tools/frame/cdp.py open http://localhost:5173/`, then `cdp.py console` / `eval` /
    `shot` for close feedback. `localhost` is a secure context, so no TLS is needed.

@@ -6,10 +6,11 @@
   "type": "module",
   "author": "Hiina <hiina@hiina.space>",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
+    "dev": "vite --host 127.0.0.1 --port 5174",
     "dev:lan": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
-    "verify": "playwright test"
+    "verify": "playwright test",
+    "frame": "vite build && vite preview --host 127.0.0.1 --port 5173 --strictPort"
   },
   "dependencies": {
     "three": "^0.187.0"

@@ -8,7 +8,7 @@
 set -euo pipefail
 FRAME="${DECKARD_FRAME:-steamos@192.168.1.16}"
 if ! curl -s -o /dev/null http://127.0.0.1:5173/; then
-  echo "warning: nothing on 127.0.0.1:5173 yet; run 'npm run dev' or the Frame will get a blank page" >&2
+  echo "warning: nothing on 127.0.0.1:5173 yet; run 'npm run frame' or the Frame will get a blank page" >&2
 fi
 if ss -ltn 'sport = :9222' | grep -q LISTEN; then
   echo "127.0.0.1:9222 is already taken (another up.sh?). Stop it first: ss -ltnp 'sport = :9222'" >&2
