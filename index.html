@@ -18,6 +18,8 @@
     .row { display: flex; gap: 6px; flex-wrap: wrap; }
     #status { margin-top: 8px; color: #b9c2cf; min-height: 1.4em; }
     details { margin-top: 8px; color: #b9c2cf; }
+    .sizes { margin-top: 8px; display: grid; gap: 4px; color: #b9c2cf; }
+    .sizes label { display: grid; grid-template-columns: 90px 1fr 48px; align-items: center; gap: 6px; }
     kbd { background: #1b1e24; border: 1px solid #3a404c; border-radius: 3px; padding: 0 4px; font-size: 12px; }
   </style>
 </head>
@@ -28,6 +30,10 @@
     <textarea id="deck" spellcheck="false" aria-label="Decklist"></textarea>
     <div class="row"><button id="load">Load decklist</button><button id="fixture">Offline test deck</button><button id="clear">Clear table</button></div>
     <div id="status"></div>
+    <div class="sizes">
+      <label>Card size <input id="cardScale" type="range" min="1" max="2" step="0.05" value="1.4"> <output id="cardScaleOut"></output></label>
+      <label>Preview size <input id="previewScale" type="range" min="0.5" max="2" step="0.05" value="1"> <output id="previewScaleOut"></output></label>
+    </div>
     <details open>
       <summary>Controls</summary>
       <p><b>VR:</b> trigger handles single cards (draw, pick up, quick click to tap; quick click on a card held in your other hand flips a double-faced card). Grip handles groups (pick up; grip one deck with both hands and pull apart to spread it; shake to shuffle). Release over a deck to put a card on it. Turn a card face-down before setting it down to place it face-down. Hold both grips and both triggers for 1.5 s to move the table to your hands.</p>

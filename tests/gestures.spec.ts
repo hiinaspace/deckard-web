@@ -233,3 +233,37 @@ test('pulling apart a face-down deck buzzes both hands and says why', async ({ p
   const ev = await page.evaluate(() => (window as any).__deckard.xr().events);
   expect(ev).toContain('spread refused: deck is face-down');
 });
+
+test('a short pull fans the deck but snaps back on release; a long pull holds', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: [-0.2, 0.01, 0.04] });
+  await t.hand('left', { tip: [-0.25, 0.01, 0.04] });
+  await t.frames(40);
+  await t.hand('right', { grip: true });
+  await t.frames(3);
+  await t.hand('left', { grip: true });
+  await t.frames(3);
+  // 5 cm start separation + 7 cm: past spreadStartM, short of spreadCommitM.
+  await t.hand('left', { tip: [-0.285, 0.1, 0.1] });
+  await t.hand('right', { tip: [-0.165, 0.1, 0.1] });
+  let s = await t.frames(40);
+  expect(pile(s).layout).toBe('grid');
+  await t.hand('left', { grip: false });
+  s = await t.frames(3);
+  expect(pile(s).layout).toBe('stack');
+  expect(pile(s).heldBy).toBe('right');
+  // Again, past the commit point: it stays spread after letting go with one hand.
+  await t.hand('left', { tip: [-0.25, 0.1, 0.1] });
+  await t.hand('right', { tip: [-0.2, 0.1, 0.1] });
+  await t.frames(40);
+  await t.hand('left', { grip: true });
+  await t.frames(3);
+  await t.hand('left', { tip: [-0.4, 0.15, 0.1] });
+  await t.hand('right', { tip: [-0.05, 0.15, 0.1] });
+  await t.frames(40);
+  await t.hand('left', { grip: false });
+  s = await t.frames(3);
+  expect(pile(s).layout).toBe('grid');
+  const ev: string[] = await page.evaluate(() => (window as any).__deckard.xr().events);
+  expect(ev.filter(e => e === 'spread').length).toBe(1);
+});

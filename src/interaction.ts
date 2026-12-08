@@ -19,6 +19,9 @@ export const TABLE_BASE_Q = new THREE.Quaternion().setFromAxisAngle(X, -Math.PI 
 export const TAP_Q = new THREE.Quaternion().setFromAxisAngle(Z, -Math.PI / 2);
 const FLIP_Y = new THREE.Quaternion().setFromAxisAngle(Y, Math.PI);
 
+/** A card to preview, and where it came from (for the tether line). */
+export interface PreviewItem { hand: HandName; card: string; d: string; cell: number; face: 'top' | 'bottom' }
+
 export interface Hover { d: string; face: 'top' | 'bottom'; cell: number; dist: number }
 
 interface Pose { p: THREE.Vector3; q: THREE.Quaternion }
@@ -65,7 +68,7 @@ export interface HandRt {
   previewSince: number;
 }
 
-interface Session { d: string; first: HandName; grid: boolean; maxSep: number; /** Told the player a face-down deck won't spread. */ refused?: boolean }
+interface Session { d: string; first: HandName; grid: boolean; committed: boolean; sep0: number; firstOffset: THREE.Matrix4; ticks: number; maxSep: number; /** Told the player a face-down deck won't spread. */ refused?: boolean }
 
 export function poseOf(d: Decklet): Pose {
   return { p: new THREE.Vector3(...d.pos), q: new THREE.Quaternion(...d.quat) };
@@ -465,7 +468,9 @@ export class Interaction {
     oh.tween = null;
     oh.offset = this.latchOffset(o, d);
     h.held = { d: d.id, mode: 'grip', offset: this.latchOffset(h, d), pending: false, downAt: now, downTip: h.tip.clone(), tween: null, upright: null };
-    this.session = { d: d.id, first: o.name, grid: d.layout.kind === 'grid', maxSep: 0 };
+    const sep0 = this.hands.left.tip.distanceTo(this.hands.right.tip);
+    const grid = d.layout.kind === 'grid';
+    this.session = { d: d.id, first: o.name, grid, committed: grid, sep0, ticks: 0, maxSep: 0, firstOffset: oh.offset.clone() };
     this.onEvent(`session start ${d.id} (${d.cards.length} cards, ${d.faceUp ? 'face-up' : 'face-down'}) sep=${this.hands.left.tip.distanceTo(this.hands.right.tip).toFixed(3)}`);
     this.haptic(h.name, 0.3, 20);
   }
@@ -475,12 +480,27 @@ export class Interaction {
     this.session = null;
     const d = this.state.decklets[s.d];
     h.held = null;
-    this.onEvent(`session end by ${h.name}: maxSep=${s.maxSep.toFixed(3)} grid=${s.grid}`);
+    this.onEvent(`session end by ${h.name}: maxSep=${s.maxSep.toFixed(3)} grid=${s.grid} committed=${s.committed}`);
     const r = this.other(h);
     if (!d || !r.held) return;
+    if (s.grid && !s.committed) {
+      // Let go before the commit point: the fan snaps back into a stack in the first hand's pose.
+      this.toStack(s, d);
+      this.haptic(r.name, 0.2, 15);
+    }
     r.held.offset = this.latchOffset(r, d);
     this.dispatch({ t: 'setLayout', d: d.id, layout: d.layout });
     this.haptic(h.name, 0.2, 15);
+  }
+
+  /** Back to a stack in the first hand's grip, keeping that hand's original hold. */
+  private toStack(s: Session, d: Decklet) {
+    s.grid = false;
+    d.layout = { kind: 'stack' };
+    d.rev++;
+    const p = new THREE.Vector3(); const q = new THREE.Quaternion();
+    this.gripMatrix(this.hands[s.first]).multiply(s.firstOffset).decompose(p, q, new THREE.Vector3());
+    writePose(d, p, q);
   }
 
   private updateSession() {
@@ -493,23 +513,38 @@ export class Interaction {
     const sep = L.distanceTo(R);
     s.maxSep = Math.max(s.maxSep, sep);
     const canGrid = d.faceUp && d.cards.length > 1;
-    if (!s.grid && !canGrid && sep > TUNE.expandM && !s.refused && d.cards.length > 1) {
+    const pull = sep - s.sep0;
+    if (!s.grid && !canGrid && pull > TUNE.spreadCommitM && !s.refused && d.cards.length > 1) {
       // Deckard rule: a face-down deck doesn't spread (turn it face-up to search). Say so with a
       // double buzz instead of silently doing nothing.
       s.refused = true;
       for (const n of HANDS) { this.haptic(n, 0.7, 40); setTimeout(() => this.haptic(n, 0.7, 40), 120); }
       this.onEvent('spread refused: deck is face-down');
     }
-    if (!s.grid && canGrid && sep > TUNE.expandM) {
-      s.grid = true;
+    if (!s.committed) {
+      if (!s.grid && canGrid && pull > TUNE.spreadStartM) {
+        s.grid = true; // tentative: follows the hands, snaps back on release
+        s.ticks = 0;
+        this.haptic('left', 0.15, 10); this.haptic('right', 0.15, 10);
+      } else if (s.grid && pull < TUNE.spreadStartM * 0.6) {
+        this.toStack(s, d);
+      }
+      if (s.grid) {
+        // Rising ticks while pulling toward the commit point, then a firm click when it holds.
+        const k = Math.floor(3 * (pull - TUNE.spreadStartM) / (TUNE.spreadCommitM - TUNE.spreadStartM));
+        if (k > s.ticks && k < 3) { s.ticks = k; this.haptic('left', 0.15 + 0.1 * k, 10); this.haptic('right', 0.15 + 0.1 * k, 10); }
+        if (pull >= TUNE.spreadCommitM) {
+          s.committed = true;
+          this.haptic('left', 0.6, 35); this.haptic('right', 0.6, 35);
+          this.onEvent('spread');
+        }
+      }
+    } else if (sep < TUNE.collapseM) {
+      this.toStack(s, d);
+      s.committed = false;
+      s.sep0 = sep; // pulling apart again starts a new fan from here
       this.haptic('left', 0.3, 20); this.haptic('right', 0.3, 20);
-    } else if (s.grid && sep < TUNE.collapseM) {
-      s.grid = false;
-      d.layout = { kind: 'stack' };
-      d.rev++;
-      const first = this.hands[s.first];
-      first.held!.offset = this.latchOffset(first, d);
-      this.haptic('left', 0.3, 20); this.haptic('right', 0.3, 20);
+      this.onEvent('collapse');
     }
     if (!s.grid) {
       const first = this.hands[s.first];
@@ -569,11 +604,13 @@ export class Interaction {
   }
 
   /** Cards to preview now, at most one per hand, de-duplicated. */
-  previews(now: number): { hand: HandName; card: string }[] {
-    const out: { hand: HandName; card: string }[] = [];
+  previews(now: number): PreviewItem[] {
+    const out: PreviewItem[] = [];
     for (const name of HANDS) {
       const h = this.hands[name];
-      if (h.previewCard && now - h.previewSince >= TUNE.previewDelayMs && !out.some(o => o.card === h.previewCard)) out.push({ hand: name, card: h.previewCard });
+      if (h.previewCard && h.hover && now - h.previewSince >= TUNE.previewDelayMs && !out.some(o => o.card === h.previewCard)) {
+        out.push({ hand: name, card: h.previewCard, d: h.hover.d, cell: h.hover.cell, face: h.hover.face });
+      }
     }
     return out;
   }

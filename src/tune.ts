@@ -7,15 +7,23 @@ export const TUNE = {
   tipOffset: [0, -0.015, -0.075] as [number, number, number],
   clickMs: 200,
   tapMoveM: 0.03,
-  expandM: 0.16,
+  /** Two-hand spread: past spreadStartM of extra separation the deck starts fanning out (and
+   *  snaps back if you let go); past spreadCommitM it stays spread. Measured from where the hands
+   *  were when the second grip closed. */
+  spreadStartM: 0.03,
+  spreadCommitM: 0.12,
+  /** A committed spread collapses back to a stack when the hands come this close. */
   collapseM: 0.1,
   tiltDeg: 30,
   uprightDeg: 30,
   tweenMs: 110,
   previewDelayMs: 250,
   previewMaxSpeed: 0.4,
-  previewDist: 0.42,
-  previewHeight: 0.2,
+  /** Preview sits this far ahead of the head (flattened forward) and this far above/below eye level. */
+  previewDist: 0.75,
+  previewDY: -0.04,
+  /** Preview card height in meters (the "preview size" setting scales this). */
+  previewHeight: 0.3,
   shakeSpeed: 0.55,
   shakeReversals: 3,
   shakeWindowMs: 900,

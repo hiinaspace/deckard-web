@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import type { Textures } from './cards';
-import { CARD_H, CARD_T, CARD_W, GRID_DZ, MAT, TABLE } from './dims';
+import { CARD_H, CARD_SCALE, CARD_T, CARD_W, GRID_DZ, MAT, TABLE } from './dims';
 import { HANDS, type HandName } from './input';
-import { deckletCells, deckletExtents, TAP_Q, type HandRt, type Interaction } from './interaction';
+import { deckletCells, deckletExtents, deckletMatrix, TAP_Q, type HandRt, type Interaction } from './interaction';
 import { TUNE } from './tune';
 import type { Decklet, TableState } from './table';
 
 // Rendering is concrete: a stack is a box plus two face quads, a grid is one two-sided quad per
-// card laid out on the CPU. Nodes rebuild when a decklet's rev changes.
+// card laid out on the CPU. Nodes rebuild when a decklet's rev (or the card scale) changes.
 
 const HAND_COLOR: Record<HandName, number> = { left: 0x4cc9f0, right: 0xf8961e };
 
@@ -26,11 +26,27 @@ function roundedRect(w: number, h: number, r: number) {
   return g;
 }
 
-const FACE_GEO = roundedRect(CARD_W, CARD_H, 0.003);
-const HILITE_GEO = roundedRect(CARD_W + 0.006, CARD_H + 0.006, 0.0045);
-const BOX_MAT = new THREE.MeshLambertMaterial({ color: 0xe9e4d8 });
+/** Card-sized geometry for the current card scale. */
+const geo = (() => {
+  let scale = -1;
+  let face: THREE.BufferGeometry, hilite: THREE.BufferGeometry, unit: THREE.BufferGeometry;
+  return () => {
+    if (scale !== CARD_SCALE) {
+      face?.dispose(); hilite?.dispose();
+      scale = CARD_SCALE;
+      face = roundedRect(CARD_W, CARD_H, 0.003 * scale);
+      hilite = roundedRect(CARD_W + 0.006, CARD_H + 0.006, 0.0045 * scale);
+    }
+    unit ??= roundedRect(0.063, 0.088, 0.003); // previews scale this themselves
+    return { face, hilite, unit };
+  };
+})();
 
-interface Node { group: THREE.Group; rev: number; kind: string; n: number; cardMeshes: THREE.Object3D[] }
+// Card stock: lit and slightly glossy, like a sleeved card under a lamp (the Udon build used
+// Filamented PBR with image-based light). The scene environment supplies the reflections.
+const EDGE_MAT = new THREE.MeshStandardMaterial({ color: 0xe9e4d8, roughness: 0.85 });
+
+interface Node { group: THREE.Group; rev: number; kind: string; n: number; scale: number; cardMeshes: THREE.Object3D[] }
 
 export class TableView {
   readonly root = new THREE.Group();
@@ -38,14 +54,14 @@ export class TableView {
   private hilites: Record<HandName, THREE.Mesh>;
 
   constructor(private tex: Textures) {
-    const top = new THREE.Mesh(new THREE.BoxGeometry(TABLE.w, 0.03, TABLE.d), new THREE.MeshLambertMaterial({ color: 0x6b4a2f }));
+    const top = new THREE.Mesh(new THREE.BoxGeometry(TABLE.w, 0.03, TABLE.d), new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.55 }));
     top.position.y = -0.015;
-    const mat = new THREE.Mesh(new THREE.PlaneGeometry(MAT.w, MAT.d), new THREE.MeshLambertMaterial({ color: 0x24583f }));
+    const mat = new THREE.Mesh(new THREE.PlaneGeometry(MAT.w, MAT.d), new THREE.MeshStandardMaterial({ color: 0x24583f, roughness: 0.95 }));
     mat.rotation.x = -Math.PI / 2;
     mat.position.y = 0.0002;
     this.root.add(top, mat);
     const mk = (h: HandName) => {
-      const m = new THREE.Mesh(HILITE_GEO, new THREE.MeshBasicMaterial({ color: HAND_COLOR[h], transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
+      const m = new THREE.Mesh(geo().hilite, new THREE.MeshBasicMaterial({ color: HAND_COLOR[h], transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
       m.visible = false;
       return m;
     };
@@ -59,7 +75,7 @@ export class TableView {
     for (const d of Object.values(state.decklets)) {
       let node = this.nodes.get(d.id);
       const kind = `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`;
-      if (!node || node.rev !== d.rev || node.kind !== kind || node.n !== d.cards.length) {
+      if (!node || node.rev !== d.rev || node.kind !== kind || node.n !== d.cards.length || node.scale !== CARD_SCALE) {
         if (node) this.root.remove(node.group);
         node = this.build(state, d);
         this.nodes.set(d.id, node);
@@ -73,7 +89,10 @@ export class TableView {
         node.cardMeshes.forEach((m, i) => m.position.set(cells[i].x, cells[i].y, i * GRID_DZ));
       }
     }
-    for (const h of HANDS) this.placeHilite(state, ix.hands[h], this.hilites[h]);
+    for (const h of HANDS) {
+      this.hilites[h].geometry = geo().hilite;
+      this.placeHilite(state, ix.hands[h], this.hilites[h]);
+    }
   }
 
   private placeHilite(state: TableState, h: HandRt, mesh: THREE.Mesh) {
@@ -104,7 +123,7 @@ export class TableView {
     const front = (id: string) => this.tex.material(this.tex.face(def(id), state.cards[id]?.face ?? 0));
     const back = this.tex.material(this.tex.back);
     const quad = (m: THREE.Material, z: number, flip: boolean) => {
-      const q = new THREE.Mesh(FACE_GEO, m);
+      const q = new THREE.Mesh(geo().face, m);
       q.position.z = z;
       if (flip) q.rotation.y = Math.PI;
       return q;
@@ -120,7 +139,7 @@ export class TableView {
     } else {
       const thick = Math.max(n, 1) * CARD_T;
       if (n > 1) {
-        const box = new THREE.Mesh(new THREE.BoxGeometry(CARD_W * 0.985, CARD_H * 0.985, thick), BOX_MAT);
+        const box = new THREE.Mesh(new THREE.BoxGeometry(CARD_W * 0.985, CARD_H * 0.985, thick), EDGE_MAT);
         box.position.z = thick / 2;
         group.add(box);
       }
@@ -129,19 +148,34 @@ export class TableView {
       group.add(quad(d.faceUp ? front(topId) : back, thick + 0.00005, false));
       group.add(quad(d.faceUp ? back : front(botId), -0.00005, true));
     }
-    return { group, rev: d.rev, kind: `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`, n, cardMeshes };
+    return { group, rev: d.rev, kind: `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`, n, scale: CARD_SCALE, cardMeshes };
   }
 }
 
-/** Controller stand-ins, fingertip cursors, and the head-facing hover preview. */
+function countTexture(n: number) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#000a'; g.beginPath(); g.roundRect(4, 4, 248, 120, 28); g.fill();
+  g.fillStyle = '#fff'; g.font = 'bold 84px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(`×${n}`, 128, 68);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+interface PreviewNode { group: THREE.Group; faces: THREE.Group; count: THREE.Mesh; tether: THREE.Line; key: string; shown: boolean }
+
+/** Controller stand-ins, fingertip cursors, and the hover preview. */
 export class HandsView {
   readonly group = new THREE.Group();
   private parts: Record<HandName, { body: THREE.Mesh; cursor: THREE.Mesh; tip: THREE.Mesh }>;
-  private preview: Record<HandName, THREE.Group>;
+  private preview: Record<HandName, PreviewNode>;
+  private lastNow = 0;
 
   constructor(private tex: Textures) {
     const mk = (h: HandName) => {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 0.11), new THREE.MeshLambertMaterial({ color: 0x333a44 }));
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 0.11), new THREE.MeshStandardMaterial({ color: 0x333a44, roughness: 0.6 }));
       const cursor = new THREE.Mesh(new THREE.RingGeometry(0.006, 0.009, 24), new THREE.MeshBasicMaterial({ color: HAND_COLOR[h], side: THREE.DoubleSide, depthTest: false, transparent: true }));
       cursor.renderOrder = 10;
       const tip = new THREE.Mesh(new THREE.SphereGeometry(0.003, 10, 8), new THREE.MeshBasicMaterial({ color: HAND_COLOR[h] }));
@@ -149,11 +183,27 @@ export class HandsView {
       return { body, cursor, tip };
     };
     this.parts = { left: mk('left'), right: mk('right') };
-    const pv = () => { const g = new THREE.Group(); g.visible = false; this.group.add(g); return g; };
-    this.preview = { left: pv(), right: pv() };
+    const pv = (h: HandName): PreviewNode => {
+      const group = new THREE.Group();
+      group.visible = false;
+      const faces = new THREE.Group();
+      const count = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.5), new THREE.MeshBasicMaterial({ transparent: true, depthTest: false }));
+      count.renderOrder = 21;
+      group.add(faces, count);
+      const tether = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+        new THREE.LineBasicMaterial({ color: HAND_COLOR[h], transparent: true, opacity: 0.6, depthTest: false }));
+      tether.renderOrder = 19;
+      tether.frustumCulled = false;
+      tether.visible = false;
+      this.group.add(group, tether);
+      return { group, faces, count, tether, key: '', shown: false };
+    };
+    this.preview = { left: pv('left'), right: pv('right') };
   }
 
-  update(state: TableState, ix: Interaction, now: number) {
+  update(state: TableState, ix: Interaction, now: number, xr = true) {
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastNow) / 1000));
+    this.lastNow = now;
     for (const name of HANDS) {
       const h = ix.hands[name];
       const p = this.parts[name];
@@ -172,34 +222,67 @@ export class HandsView {
       const s = h.held ? 0.6 : h.hover ? 1.4 : 1;
       p.cursor.scale.setScalar(s);
     }
+
+    // Preview, as in the Udon build: straight ahead of the head at eye level (head forward
+    // flattened to the horizontal), upright and turned to face you, eased into place, with a
+    // tether back to the card it shows. Two hands previewing sit side by side, left on the left.
     const shown = ix.previews(now);
+    const hU = TUNE.previewHeight;
+    const wU = hU * (0.063 / 0.088);
+    // Off-headset the camera looks down at the table, so there the preview follows the full view
+    // direction instead of the horizon.
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(ix.headQ);
+    if (xr) fwd.y = 0;
+    if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+    fwd.normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+    const ease = 1 - Math.pow(1 - 0.2, dt * 72);
     for (const name of HANDS) {
-      const g = this.preview[name];
+      const pn = this.preview[name];
       const item = shown.find(s => s.hand === name);
-      if (!item) { g.visible = false; continue; }
-      const inst = state.cards[item.card];
-      const def = state.defs[inst?.def];
-      if (!def) { g.visible = false; continue; }
-      const key = `${item.card}|${inst.face}`;
-      if (g.userData.key !== key) {
-        g.clear();
-        const faces = def.faces.length > 1 ? def.faces.map((_, i) => i) : [inst.face];
-        const s = TUNE.previewHeight / CARD_H;
+      const inst = item && state.cards[item.card];
+      const def = inst && state.defs[inst.def];
+      const src = item && state.decklets[item.d];
+      if (!item || !inst || !def || !src) { pn.group.visible = pn.tether.visible = pn.shown = false; continue; }
+      const faces = def.faces.length > 1 ? def.faces.map((_, i) => i) : [inst.face];
+      const n = src.layout.kind === 'grid' ? 1 : src.cards.length;
+      const key = `${item.card}|${inst.face}|${n}|${hU}`;
+      if (pn.key !== key) {
+        pn.faces.clear();
         faces.forEach((f, i) => {
-          const m = new THREE.Mesh(FACE_GEO, new THREE.MeshBasicMaterial({ map: this.tex.face(def, f, true), depthTest: false, transparent: true }));
+          const m = new THREE.Mesh(geo().unit, new THREE.MeshBasicMaterial({ map: this.tex.face(def, f, true), depthTest: false, transparent: true }));
           m.renderOrder = 20;
-          m.scale.setScalar(s);
-          m.position.x = (i - (faces.length - 1) / 2) * CARD_W * s * 1.04;
-          g.add(m);
+          m.scale.setScalar(hU / 0.088);
+          m.position.x = (i - (faces.length - 1) / 2) * wU * 1.04;
+          pn.faces.add(m);
         });
-        g.userData.key = key;
+        const totalW = faces.length * wU * 1.04;
+        (pn.count.material as THREE.MeshBasicMaterial).map?.dispose();
+        (pn.count.material as THREE.MeshBasicMaterial).map = n > 1 ? countTexture(n) : null;
+        (pn.count.material as THREE.MeshBasicMaterial).needsUpdate = true;
+        pn.count.visible = n > 1;
+        pn.count.scale.setScalar(hU * 0.28);
+        pn.count.position.set(-totalW / 2 - hU * 0.16, -hU / 2 + hU * 0.07, 0);
+        pn.key = key;
       }
-      const h = ix.hands[name];
-      const dir = h.tip.clone().sub(ix.headP).normalize();
-      const side = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize().multiplyScalar(name === 'left' ? -0.09 : 0.09);
-      g.position.copy(ix.headP).addScaledVector(dir, TUNE.previewDist).add(side).add(new THREE.Vector3(0, 0.06, 0));
-      g.quaternion.copy(ix.headQ);
-      g.visible = true;
+      const pair = shown.length > 1 ? (name === 'left' ? -1 : 1) * (faces.length * wU * 1.04 / 2 + 0.02) : 0;
+      const target = ix.headP.clone().addScaledVector(fwd, TUNE.previewDist).addScaledVector(right, pair);
+      if (xr) target.y += TUNE.previewDY;
+      if (!pn.shown) pn.group.position.copy(target); else pn.group.position.lerp(target, ease);
+      if (xr) {
+        const toHead = ix.headP.clone().sub(pn.group.position); toHead.y = 0;
+        pn.group.rotation.set(0, Math.atan2(toHead.x, toHead.z), 0);
+      } else pn.group.quaternion.copy(ix.headQ);
+      pn.group.visible = pn.shown = true;
+
+      // Tether: from the hovered card's center to the bottom middle of the preview.
+      const m = deckletMatrix(src);
+      const c = item.cell >= 0 ? deckletCells(src)[item.cell] : { x: 0, y: 0 };
+      const from = new THREE.Vector3(c.x, c.y, item.face === 'top' ? deckletExtents(src).thick : 0).applyMatrix4(m);
+      const to = new THREE.Vector3(0, -hU / 2, 0).applyMatrix4(pn.group.matrix.compose(pn.group.position, pn.group.quaternion, pn.group.scale));
+      const pos = pn.tether.geometry.attributes.position as THREE.BufferAttribute;
+      pos.setXYZ(0, from.x, from.y, from.z); pos.setXYZ(1, to.x, to.y, to.z); pos.needsUpdate = true;
+      pn.tether.visible = true;
     }
   }
 }

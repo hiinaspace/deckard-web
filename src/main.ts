@@ -1,12 +1,13 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
-import { MAT } from './dims';
+import { MAT, setCardScale } from './dims';
 import { FlatInput } from './flat';
 import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend } from './input';
 import { deckletCells, deckletMatrix, Interaction, TABLE_BASE_Q } from './interaction';
 import { GRID_DZ } from './dims';
 import { emptyTable, type CardDef, type Op, type TableState } from './table';
-import { tipOffset } from './tune';
+import { tipOffset, TUNE } from './tune';
 import { HandsView, TableView } from './view';
 
 const params = new URLSearchParams(location.search);
@@ -26,9 +27,19 @@ document.getElementById('app')!.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x1d2026);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 2.2));
-const sun = new THREE.DirectionalLight(0xffffff, 1.2);
-sun.position.set(0.5, 2, 1);
+// Image-based light from a procedural room gives the cards their sheen; a key light from above
+// and behind the player adds a highlight. No shadow maps.
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.45;
+  pmrem.dispose();
+}
+scene.add(new THREE.HemisphereLight(0xfff4e0, 0x303040, 0.35));
+const sun = new THREE.DirectionalLight(0xfff1dc, 1.3);
+sun.position.set(0.4, 2.2, 1.2);
 scene.add(sun);
 const floor = new THREE.GridHelper(8, 32, 0x444a55, 0x30343c);
 scene.add(floor);
@@ -136,6 +147,32 @@ document.getElementById('fixture')!.addEventListener('click', loadFixture);
 document.getElementById('clear')!.addEventListener('click', () => { newTable(); status('Empty table.'); });
 document.getElementById('hide')!.addEventListener('click', () => document.getElementById('panel')!.classList.toggle('collapsed'));
 const activeEl = document.getElementById('active')!;
+
+// Size settings (saved per browser): card scale on the table, and preview size.
+const SIZE_KEY = 'deckard-web:sizes:v1';
+const BASE_PREVIEW_H = TUNE.previewHeight;
+function applySizes(card: number, preview: number) {
+  setCardScale(card);
+  TUNE.previewHeight = BASE_PREVIEW_H * preview;
+  (document.getElementById('cardScaleOut') as HTMLOutputElement).value = `${card.toFixed(2)}×`;
+  (document.getElementById('previewScaleOut') as HTMLOutputElement).value = `${preview.toFixed(2)}×`;
+}
+{
+  const cardIn = document.getElementById('cardScale') as HTMLInputElement;
+  const prevIn = document.getElementById('previewScale') as HTMLInputElement;
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIZE_KEY) ?? 'null');
+    if (saved && !TEST) { cardIn.value = String(saved.card); prevIn.value = String(saved.preview); }
+    if (TEST) { cardIn.value = '1'; prevIn.value = '1'; } // tests are written against real-size cards
+  } catch { /* defaults */ }
+  const onInput = () => {
+    applySizes(Number(cardIn.value), Number(prevIn.value));
+    if (!TEST) localStorage.setItem(SIZE_KEY, JSON.stringify({ card: Number(cardIn.value), preview: Number(prevIn.value) }));
+  };
+  cardIn.addEventListener('input', onInput);
+  prevIn.addEventListener('input', onInput);
+  applySizes(Number(cardIn.value), Number(prevIn.value));
+}
 flatInput.onSwitch = h => { activeEl.textContent = h; };
 
 const vrButton = document.getElementById('vr') as HTMLButtonElement;
@@ -195,11 +232,14 @@ function step(dt: number, frame?: XRFrame) {
   ix.step(input, dt, clock);
   maybeRecenter(clock);
   view.sync(state, ix);
-  hands.update(state, ix, clock);
+  hands.update(state, ix, clock, renderer.xr.isPresenting);
 }
 
+let fps = 0;
 renderer.setAnimationLoop((t, frame) => {
-  const dt = Math.min(0.05, Math.max(0, (t - last) / 1000));
+  const raw = (t - last) / 1000;
+  if (raw > 0) fps = fps ? fps * 0.95 + 0.05 / raw : 1 / raw;
+  const dt = Math.min(0.05, Math.max(0, raw));
   last = t;
   if (!TEST) step(dt, frame);
   renderer.render(scene, camera);
@@ -252,7 +292,7 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   },
   haptics: () => scriptInput.haptics,
   /** Live XR input sources and the hand state interaction sees (use over CDP while in VR). */
-  xr: () => ({ sources: xrInput.probe(), hands: Object.fromEntries(HANDS.map(n => [n, { tracked: ix.hands[n].tracked, trig: ix.hands[n].trig, grip: ix.hands[n].grip, hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null }])), events: eventLog.slice(-20) }),
+  xr: () => ({ fps: Math.round(fps), presenting: renderer.xr.isPresenting, sources: xrInput.probe(), hands: Object.fromEntries(HANDS.map(n => [n, { tracked: ix.hands[n].tracked, trig: ix.hands[n].trig, grip: ix.hands[n].grip, hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null }])), events: eventLog.slice(-20) }),
   /** Table-space center of grid cell i, or the decklet center. */
   cellPos(id: string, i = -1) {
     const d = state.decklets[id];

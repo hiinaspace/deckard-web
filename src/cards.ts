@@ -141,7 +141,7 @@ function backCanvas() {
 export class Textures {
   readonly back: THREE.Texture;
   private cache = new Map<string, THREE.Texture>();
-  private mats = new Map<THREE.Texture, THREE.MeshBasicMaterial>();
+  private mats = new Map<THREE.Texture, THREE.MeshStandardMaterial>();
   private loader = new THREE.ImageLoader().setCrossOrigin('anonymous');
   /** Set false in tests to keep everything offline. */
   network = true;
@@ -175,7 +175,8 @@ export class Textures {
   material(t: THREE.Texture) {
     let m = this.mats.get(t);
     if (!m) {
-      m = new THREE.MeshBasicMaterial({ map: t, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+      // Glossy card stock: lit, with soft reflections from the scene environment.
+      m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.38, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
       this.mats.set(t, m);
     }
     return m;
