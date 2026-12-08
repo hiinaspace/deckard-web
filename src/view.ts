@@ -3,6 +3,7 @@ import type { Textures } from './cards';
 import { velvetMaterial, woodMaterial } from './surfaces';
 import type { LayerItem } from './xrlayer';
 import { buildItem, dieQuat, type ItemNode } from './itemview';
+import { DIE, dieSlot } from './items';
 import { CARD_H, CARD_SCALE, CARD_T, CARD_W, GRID_DZ, MAT, TABLE } from './dims';
 import { HANDS, type HandName } from './input';
 import { deckletCells, deckletExtents, deckletMatrix, TAP_Q, type HandRt, type Interaction } from './interaction';
@@ -52,8 +53,9 @@ const EDGE_MAT = new THREE.MeshStandardMaterial({ color: 0xe9e4d8, roughness: 0.
 interface Node { group: THREE.Group; rev: number; kind: string; n: number; scale: number; cardMeshes: THREE.Object3D[]; item?: ItemNode }
 
 /** A thrown dice decklet in flight: from its release pose, spinning each die down to its face. */
-interface Flight { from: { p: THREE.Vector3; q: THREE.Quaternion }; t0: number; axes: THREE.Vector3[]; spins: number[] }
-const FLIGHT_S = 0.4, SETTLE_S = 0.2;
+interface Flight { from: { p: THREE.Vector3; q: THREE.Quaternion }; t0: number; axes: THREE.Vector3[]; spins: number[]; scatter: THREE.Vector2[]; phase: number[] }
+/** Dice throw: the arc, then bounces and tumbling as they roll the rest of the way and regroup. */
+const FLIGHT_S = 0.45, SETTLE_S = 1.1, LAND_AT = 0.7, BOUNCES = 3, BOUNCE_M = 0.04;
 
 export class TableView {
   readonly root = new THREE.Group();
@@ -92,7 +94,9 @@ export class TableView {
     this.flights.set(id, {
       from: { p: from.p.clone(), q: from.q.clone() }, t0: this.clock,
       axes: Array.from({ length: n }, () => new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize()),
-      spins: Array.from({ length: n }, () => 8 + Math.random() * 10),
+      spins: Array.from({ length: n }, () => 14 + Math.random() * 14),
+      scatter: Array.from({ length: n }, () => new THREE.Vector2(Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(0.07)),
+      phase: Array.from({ length: n }, () => Math.random() * 0.25),
     });
   }
 
@@ -151,21 +155,42 @@ export class TableView {
     if (t >= FLIGHT_S + SETTLE_S) {
       this.flights.delete(d.id);
       sh.p.copy(tp); sh.q.copy(tq);
-      node.item?.dice.forEach((m, i) => m.quaternion.copy(dieQuat(d.dice![i].v, d.dice![i].yaw)));
+      node.item?.dice.forEach((m, i) => {
+        const slot = dieSlot(i);
+        m.position.set(slot.x, slot.y, DIE / 2);
+        m.quaternion.copy(dieQuat(d.dice![i].v, d.dice![i].yaw));
+      });
       return;
     }
-    // A ballistic arc over the flight time, then a short low hop as the dice settle.
-    const a = Math.min(1, t / FLIGHT_S);
+    // A ballistic arc to a point short of the target, then decaying bounces while the group rolls
+    // the rest of the way. Each die scatters a little, hops on its own phase and tumbles, then
+    // regroups into its slot showing its rolled face.
     const dist = fl.from.p.distanceTo(tp);
     const apex = 0.04 + 0.25 * dist;
-    sh.p.lerpVectors(fl.from.p, tp, a);
-    sh.p.y += 4 * apex * a * (1 - a);
-    if (t > FLIGHT_S) { const b = (t - FLIGHT_S) / SETTLE_S; sh.p.y += 0.012 * Math.sin(Math.PI * b) * (1 - b); }
-    const e = 1 - Math.pow(1 - Math.min(1, t / (FLIGHT_S + SETTLE_S)), 3);
+    const land = fl.from.p.clone().lerp(tp, LAND_AT);
+    const total = FLIGHT_S + SETTLE_S;
+    const u = t / total;
+    let b = 0;
+    if (t < FLIGHT_S) {
+      const a = t / FLIGHT_S;
+      sh.p.lerpVectors(fl.from.p, land, a);
+      sh.p.y += 4 * apex * a * (1 - a);
+    } else {
+      b = (t - FLIGHT_S) / SETTLE_S;
+      sh.p.lerpVectors(land, tp, 1 - Math.pow(1 - b, 2));
+    }
+    const e = 1 - Math.pow(1 - u, 3);
     sh.q.slerpQuaternions(fl.from.q, tq, e);
+    const spread = t < FLIGHT_S ? t / FLIGHT_S : 1 - b * b * (3 - 2 * b);
     node.item?.dice.forEach((m, i) => {
-      const left = fl.spins[i % fl.spins.length] * (1 - e);
-      m.quaternion.copy(dieQuat(d.dice![i].v, d.dice![i].yaw)).premultiply(new THREE.Quaternion().setFromAxisAngle(fl.axes[i % fl.axes.length], left));
+      const k = i % fl.spins.length;
+      const slot = dieSlot(i);
+      // Bounce height decays with each bounce and reaches zero at the end.
+      const bb = Math.min(1, b + (b > 0 ? fl.phase[k] * (1 - b) : 0));
+      const hop = b > 0 ? BOUNCE_M * Math.pow(1 - bb, 2) * Math.abs(Math.sin(Math.PI * BOUNCES * bb)) : 0;
+      m.position.set(slot.x + fl.scatter[k].x * spread, slot.y + fl.scatter[k].y * spread, DIE / 2 + hop);
+      const left = fl.spins[k] * Math.pow(1 - u, 2);
+      m.quaternion.copy(dieQuat(d.dice![i].v, d.dice![i].yaw)).premultiply(new THREE.Quaternion().setFromAxisAngle(fl.axes[k], left));
     });
   }
 
@@ -281,15 +306,15 @@ interface PreviewNode {
   layer: { texes: THREE.Texture[]; w: number; h: number } | null;
 }
 
-const BTN_W = 0.13, BTN_H = 0.036;
+const BTN_W = 0.17, BTN_H = 0.036;
 function buttonTexture(hot: boolean) {
   const c = document.createElement('canvas');
-  c.width = 416; c.height = 116;
+  c.width = 544; c.height = 116;
   const g = c.getContext('2d')!;
-  g.fillStyle = hot ? '#4f6f99' : '#1b1f27e8'; g.beginPath(); g.roundRect(3, 3, 410, 110, 26); g.fill();
+  g.fillStyle = hot ? '#4f6f99' : '#1b1f27e8'; g.beginPath(); g.roundRect(3, 3, 538, 110, 26); g.fill();
   g.strokeStyle = '#8fa3c0'; g.lineWidth = 4; g.stroke();
-  g.fillStyle = '#eef0f3'; g.font = '600 56px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('⇄  Transform', 208, 60);
+  g.fillStyle = '#eef0f3'; g.font = '600 44px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('⇄  shake to transform', 272, 60);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;

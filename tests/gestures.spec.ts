@@ -463,3 +463,43 @@ test('the preview of a double-faced card has a Transform button the other hand p
   expect(pile(s).n).toBe(8); // nothing drawn by that trigger
   expect(s.hands.left.held).toBeNull();
 });
+
+test('shaking an upright double-faced card transforms it', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: [PILE[0], 0.03, PILE[2]] }); await t.frames(40);
+  await t.hand('right', { trigger: true }); await t.frames(5);
+  await t.hand('right', { tip: [0, 0.25, 0.15] }); await t.frames(60);
+  let s = await t.frames(1);
+  const c = held(s, 'right')!;
+  expect((await page.evaluate(() => (window as any).__deckard.heldAxes('right'))).upright).toBe(true);
+  const face0 = c.faces[0];
+  for (let i = 0; i < 12; i++) {
+    await t.hand('right', { tip: [i % 2 ? 0.06 : -0.06, 0.25, 0.15] });
+    await t.frames(3);
+  }
+  s = await t.frames(1);
+  expect(held(s, 'right')!.faces[0]).toBe(1 - face0);
+  expect(s.ops).not.toContain('shuffle');
+});
+
+test('both grips on nothing show a ghost table that follows the hands; letting go moves the table there', async ({ page }) => {
+  const t = await boot(page);
+  const pose = () => page.evaluate(() => (window as any).__deckard.tablePose()) as Promise<{ pos: V3; yaw: number; ghost: { pos: V3; yaw: number } | null }>;
+  await t.hand('left', { tip: [-0.15, 0.3, 0.3] }); await t.hand('right', { tip: [0.15, 0.3, 0.3] }); await t.frames(30);
+  const p0 = await pose();
+  await t.hand('left', { grip: true }); await t.hand('right', { grip: true }); await t.frames(30);
+  expect((await pose()).ghost).not.toBeNull();
+  expect(p0.pos).toEqual((await pose()).pos); // the table itself has not moved yet
+  // Move both hands 10 cm right and turn the pair ~15° (right hand forward).
+  await t.hand('left', { tip: [-0.05, 0.3, 0.3 + 0.04] }); await t.hand('right', { tip: [0.25, 0.3, 0.3 - 0.04] }); await t.frames(30);
+  const g = (await pose()).ghost!;
+  expect(g.yaw).toBeGreaterThan(0.2);
+  // The table turns about the hands' starting midpoint (0, 0.3, 0.3) and moves 10 cm with them.
+  expect(g.pos[0]).toBeCloseTo(0.1 - 0.3 * Math.sin(g.yaw), 2);
+  expect(g.pos[2]).toBeCloseTo(0.3 - 0.3 * Math.cos(g.yaw), 2);
+  await t.hand('left', { grip: false }); await t.frames(5);
+  const p1 = await pose();
+  expect(p1.ghost).toBeNull();
+  expect(p1.yaw - p0.yaw).toBeCloseTo(g.yaw, 3);
+  expect(Math.hypot(p1.pos[0] - p0.pos[0], p1.pos[2] - p0.pos[2])).toBeGreaterThan(0.02);
+});

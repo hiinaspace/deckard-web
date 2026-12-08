@@ -83,6 +83,8 @@ export interface HandRt {
   shakeDir: THREE.Vector3 | null;
   shakeFlips: number[];
   shakeCooldown: number;
+  /** Last time the held card was upright-latched (shake-to-transform allows a little slack). */
+  uprightAt: number;
   previewCard: string | null;
   previewSince: number;
 }
@@ -129,6 +131,12 @@ function facing(from: THREE.Vector3, to: THREE.Vector3) {
 }
 
 /** Tabled orientation with the decklet's top edge snapped to the nearest table axis. */
+/** Lying flat with its top edge pointing away from `head` (labels and counters read upright). */
+export function tabledFacing(p: { x: number; z: number }, head: { x: number; z: number }) {
+  const yaw = Math.atan2(-(p.x - head.x), -(p.z - head.z));
+  return new THREE.Quaternion().setFromAxisAngle(Y, yaw).multiply(TABLE_BASE_Q);
+}
+
 function tabledQuat(q: THREE.Quaternion) {
   const ly = Y.clone().applyQuaternion(q);
   let yaw = Math.atan2(-ly.x, -ly.z);
@@ -157,7 +165,7 @@ export class Interaction {
       name, tracked: false, gripP: new THREE.Vector3(), gripQ: new THREE.Quaternion(), aimQ: new THREE.Quaternion(), tipRaw: new THREE.Vector3(), tip: new THREE.Vector3(),
       filter: new OneEuro3(TUNE.filterMinCutoff, TUNE.filterBeta), trig: false, grip: false, trigDown: false, trigUp: false, gripDown: false, gripUp: false,
       hover: null, held: null, flipPending: null, touching: false, surfaceY: 0, vel: new THREE.Vector3(), lastGripP: null,
-      shakeDir: null, shakeFlips: [], shakeCooldown: 0, previewCard: null, previewSince: 0,
+      shakeDir: null, shakeFlips: [], shakeCooldown: 0, uprightAt: -1e9, previewCard: null, previewSince: 0,
     });
     this.hands = { left: mk('left'), right: mk('right') };
   }
@@ -304,7 +312,7 @@ export class Interaction {
 
   private releases(h: HandRt, now: number) {
     if (h.trigUp && this.counterAdj?.adj === h.name) { this.counterAdj = null; this.onEvent('counter set'); return; }
-    if (h.trigUp && this.stroke?.hand === h.name) { this.endStroke(); return; }
+    if (h.trigUp && this.stroke?.hand === h.name) { this.endStroke(now); return; }
     if (h.trigUp) {
       if (h.flipPending) {
         if (now - h.flipPending.t0 < TUNE.clickMs && this.dispatch({ t: 'flipFace', d: h.flipPending.d }).ok) {
@@ -345,8 +353,7 @@ export class Interaction {
         }
       } else if (!h.held && h.hover) {
         const d = this.state.decklets[h.hover.d];
-        if (d?.kind === 'bag') { /* bags stay put */ }
-        else if (d && o.held?.d === d.id) { if (!d.kind || d.kind === 'note') this.startSession(h, o, d, now); }
+        if (d && o.held?.d === d.id) { if (!d.kind || d.kind === 'note') this.startSession(h, o, d, now); }
         else if (d) this.grab(h, d, 'grip', now);
       }
     }
@@ -465,8 +472,9 @@ export class Interaction {
     if (h.touching) {
       const n = Z.clone().applyQuaternion(new THREE.Quaternion(...d.quat));
       if (n.y < -0.3) this.dispatch({ t: 'turnOver', d: d.id });
-      const q = tabledQuat(new THREE.Quaternion(...d.quat));
       const at = new THREE.Vector3(...d.pos);
+      // Counters and bags turn to face you when set down; everything else snaps to 90°.
+      const q = d.kind === 'counter' || d.kind === 'bag' ? tabledFacing(at, this.headP) : tabledQuat(new THREE.Quaternion(...d.quat));
       const y = this.placeHeight(d, at.x, at.z, q);
       this.dispatch({ t: 'place', d: d.id, pos: [at.x, y, at.z], quat: [q.x, q.y, q.z, q.w], tabled: true });
       this.haptic(h.name, 0.25, 20);
@@ -514,6 +522,8 @@ export class Interaction {
       else return;
     }
     if (this.session?.d === d.id) return;
+    // A note being drawn on stays still, so only the drawing hand's wobble is left.
+    if (this.stroke?.d === d.id) return;
     const p = new THREE.Vector3();
     const q = new THREE.Quaternion();
     if (held.mode === 'grip') {
@@ -806,7 +816,7 @@ export class Interaction {
     if (Object.values(this.state.decklets).filter(x => x.kind === kind).length >= (kind === 'note' ? 10 : kind === 'counter' ? 20 : 30)) {
       this.haptic(h.name, 0.5, 60); this.onEvent(`${kind} limit`); return;
     }
-    const q = kind === 'note' ? facing(h.tip, this.headP) : new THREE.Quaternion().setFromAxisAngle(X, -Math.PI / 2);
+    const q = kind === 'note' ? facing(h.tip, this.headP) : tabledFacing(h.tip, this.headP);
     const r = this.dispatch({ t: 'spawnItem', kind, pos: [h.tip.x, h.tip.y + 0.01, h.tip.z], quat: [q.x, q.y, q.z, q.w], tabled: false });
     if (!r.ok || !r.created) return;
     const d = this.state.decklets[r.created];
@@ -862,9 +872,13 @@ export class Interaction {
     return [Math.round(Math.max(0, Math.min(1, u)) * 10000), Math.round(Math.max(0, Math.min(1, v)) * 10000)];
   }
 
-  private endStroke() {
+  private endStroke(now: number) {
     const st = this.stroke!;
     this.stroke = null;
+    // The note was frozen while drawing: ease it back into the holding hand.
+    const holder = HANDS.map(n => this.hands[n]).find(x => x.held?.d === st.d);
+    const nd = this.state.decklets[st.d];
+    if (holder?.held && nd) holder.held.tween = { t0: now, from: poseOf(nd) };
     let pts = st.pts;
     // Udon keeps at most 128 points per stroke, evenly picked.
     const n = pts.length / 2;
@@ -902,12 +916,22 @@ export class Interaction {
     }
   }
 
+  private faces(card: string) {
+    const c = this.state.cards[card];
+    return (c && this.state.defs[c.def]?.faces.length) ?? 1;
+  }
+
   // ---- shake to shuffle --------------------------------------------------------------
 
   private updateShake(h: HandRt, _dt: number, now: number) {
     const held = h.held;
     const d = held && this.state.decklets[held.d];
-    if (!held || held.mode !== 'grip' || !d || d.cards.length < 2 || this.session) {
+    if (held?.upright) h.uprightAt = now;
+    // Shake a held single double-faced card that is (or just was) upright to transform it;
+    // shake a gripped stack to shuffle it.
+    const transform = !!held && !!d && !d.kind && d.cards.length === 1 && now - h.uprightAt < 600 && this.faces(d.cards[0]) > 1;
+    const shuffle = !!held && held.mode === 'grip' && !!d && !d.kind && d.cards.length >= 2;
+    if (!held || !d || (!transform && !shuffle) || this.session) {
       h.shakeFlips.length = 0; h.shakeDir = null;
       return;
     }
@@ -918,9 +942,15 @@ export class Interaction {
     }
     h.shakeFlips = h.shakeFlips.filter(t => now - t < TUNE.shakeWindowMs);
     if (h.shakeFlips.length >= TUNE.shakeReversals && now > h.shakeCooldown) {
-      this.dispatch({ t: 'shuffle', d: d.id });
-      this.haptic(h.name, 0.8, 80);
-      this.onEvent('shuffle');
+      if (transform) {
+        this.dispatch({ t: 'flipFace', d: d.id });
+        this.haptic(h.name, 0.6, 50);
+        this.onEvent('transform (shake)');
+      } else {
+        this.dispatch({ t: 'shuffle', d: d.id });
+        this.haptic(h.name, 0.8, 80);
+        this.onEvent('shuffle');
+      }
       h.shakeFlips.length = 0;
       h.shakeCooldown = now + 1000;
     }

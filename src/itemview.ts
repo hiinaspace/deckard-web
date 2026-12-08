@@ -151,7 +151,9 @@ export function buildItem(d: Decklet): ItemNode {
     case 'counter': {
       const top = new THREE.MeshStandardMaterial({ map: counterFace(d.counter ?? 0), roughness: 0.45 });
       const m = new THREE.Mesh(new THREE.CylinderGeometry(COUNTER_R, COUNTER_R, COUNTER_T, 40), [COUNTER_SIDE, top, top]);
-      m.rotation.x = Math.PI / 2;
+      // Cap on +Z; the cylinder cap's UVs run sideways, so turn 90° about the cap to read upright.
+      m.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2)
+        .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2));
       m.position.z = COUNTER_T / 2;
       group.add(m);
       dispose = () => { m.geometry.dispose(); top.dispose(); };

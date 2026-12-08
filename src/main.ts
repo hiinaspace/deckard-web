@@ -6,9 +6,9 @@ import { cardBias, cardSS, fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Te
 import { MAT, setCardScale } from './dims';
 import { FlatInput } from './flat';
 import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend, type InputFrame } from './input';
-import { deckletCells, deckletMatrix, Interaction, TABLE_BASE_Q } from './interaction';
+import { deckletCells, deckletMatrix, Interaction, TABLE_BASE_Q, tabledFacing } from './interaction';
 import { GRID_DZ } from './dims';
-import { emptyTable, type CardDef, type Op, type TableState } from './table';
+import { emptyTable, type CardDef, type Op, type TableState, type Quat4 } from './table';
 import { tipOffset, TUNE } from './tune';
 import { HandsView, TableView } from './view';
 import { DebugView, type LogEntry } from './debug';
@@ -231,14 +231,16 @@ function newTable() {
  * counter at 20 by the player's left. Added to new and loaded tables (and to restored ones that
  * predate it); the test fixture leaves it out unless a test asks.
  */
+/** Where the player sits, table-local (the flat camera's spot): kit items face it. */
+const SEAT = { x: 0, z: 0.44 };
 function spawnKit() {
-  const flat = tabledQ();
+  const facingSeat = (x: number, z: number) => { const q = tabledFacing({ x, z }, SEAT); return [q.x, q.y, q.z, q.w] as Quat4; };
   if (!Object.values(state.decklets).some(d => d.kind === 'bag')) {
     (['counter', 'dice', 'note'] as const).forEach((bag, i) =>
-      ix.dispatch({ t: 'spawnItem', kind: 'bag', bag, pos: [MAT.w / 2 + 0.1, 0.0002, -0.1 + i * 0.085], quat: flat, tabled: true }));
+      ix.dispatch({ t: 'spawnItem', kind: 'bag', bag, pos: [MAT.w / 2 + 0.1, 0.0002, -0.1 + i * 0.085], quat: facingSeat(MAT.w / 2 + 0.1, -0.1 + i * 0.085), tabled: true }));
   }
   if (!Object.values(state.decklets).some(d => d.kind === 'counter')) {
-    ix.dispatch({ t: 'spawnItem', kind: 'counter', counter: 20, pos: [-MAT.w / 2 - 0.07, 0.0002, 0.12], quat: flat, tabled: true });
+    ix.dispatch({ t: 'spawnItem', kind: 'counter', counter: 20, pos: [-MAT.w / 2 - 0.07, 0.0002, 0.12], quat: facingSeat(-MAT.w / 2 - 0.07, 0.12), tabled: true });
   }
 }
 
@@ -364,26 +366,60 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
-// ---- recenter: in VR, hold both grips and both triggers on nothing for 1.5 s -------------
+// ---- move the table: grab the world with both grips on nothing -------------------------
+// After a short hold a ghost of the table appears and follows both hands (their midpoint and
+// the turn of the line between them); letting go of a grip moves the table to the ghost.
 
-let recenterSince = 0;
-function maybeRecenter(now: number) {
-  if (!renderer.xr.isPresenting) { recenterSince = 0; return; }
-  const all = HANDS.every(n => { const h = ix.hands[n]; return h.trig && h.grip && !h.held && h.tracked; });
-  if (!all) { recenterSince = 0; return; }
-  if (!recenterSince) { recenterSince = now; return; }
-  if (now - recenterSince < 1500) return;
-  recenterSince = 0;
-  const f = xrInput.read();
-  const tipW = (n: HandName) => tipOffset().applyQuaternion(f.hands[n].gripQuat).add(f.hands[n].gripPos);
-  const L = tipW('left'), R = tipW('right');
-  const mid = L.clone().add(R).multiplyScalar(0.5);
-  const toHead = f.headPos.clone().sub(mid); toHead.y = 0;
-  tableRoot.position.set(mid.x, Math.min(L.y, R.y), mid.z);
-  tableRoot.rotation.set(0, Math.atan2(toHead.x, toHead.z), 0);
+const ghost = (() => {
+  const g = new THREE.Group();
+  const mat = new THREE.Mesh(new THREE.PlaneGeometry(MAT.w, MAT.d).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x8fd3ff, transparent: true, opacity: 0.18, depthWrite: false }));
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(MAT.w, 0.002, MAT.d)),
+    new THREE.LineBasicMaterial({ color: 0x8fd3ff }));
+  const seat = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.05, 3).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x8fd3ff, transparent: true, opacity: 0.6 }));
+  seat.position.set(0, 0.01, MAT.d / 2 + 0.06); // points from the seat toward the table
+  g.add(mat, edge, seat);
+  g.visible = false;
+  g.renderOrder = 5;
+  return g;
+})();
+tableRoot.add(ghost);
+const tableMove = { since: 0, active: false, m0: new THREE.Vector3(), a0: 0 };
+function handsYaw(L: THREE.Vector3, R: THREE.Vector3) { return Math.atan2(-(R.z - L.z), R.x - L.x); }
+function moveTable(now: number) {
+  const L = ix.hands.left, R = ix.hands.right;
+  const both = L.grip && R.grip && L.tracked && R.tracked && !L.held && !R.held && !menu.open;
+  if (!tableMove.active) {
+    if (!both || L.hover || R.hover || L.trig || R.trig) { tableMove.since = 0; return; }
+    if (!tableMove.since) { tableMove.since = now; return; }
+    if (now - tableMove.since < 300) return;
+    tableMove.active = true;
+    tableMove.m0.copy(L.tip).add(R.tip).multiplyScalar(0.5);
+    tableMove.a0 = handsYaw(L.tip, R.tip);
+    ghost.visible = true;
+    HANDS.forEach(n => backend().haptic(n, 0.4, 40));
+    logEvent('table move: ghost');
+  }
+  if (tableMove.active && L.grip && R.grip) {
+    const m = L.tip.clone().add(R.tip).multiplyScalar(0.5);
+    const d = handsYaw(L.tip, R.tip) - tableMove.a0;
+    ghost.rotation.set(0, d, 0);
+    ghost.position.copy(m).sub(tableMove.m0.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), d));
+    return;
+  }
+  // A grip let go: the table jumps to the ghost (if it moved at all).
+  tableMove.active = false; tableMove.since = 0; ghost.visible = false;
+  if (ghost.position.length() < 0.005 && Math.abs(ghost.rotation.y) < 0.01) return;
+  tableRoot.updateMatrixWorld();
+  const pos = tableRoot.localToWorld(ghost.position.clone());
+  tableRoot.position.copy(pos);
+  tableRoot.rotation.set(0, tableRoot.rotation.y + ghost.rotation.y, 0);
+  ghost.position.set(0, 0, 0); ghost.rotation.set(0, 0, 0);
   localStorage.setItem(TABLE_KEY, JSON.stringify({ pos: tableRoot.position.toArray(), yaw: tableRoot.rotation.y }));
   ix.reset();
-  HANDS.forEach(n => xrInput.haptic(n, 0.8, 120));
+  HANDS.forEach(n => backend().haptic(n, 0.8, 120));
+  logEvent('table moved');
 }
 
 // ---- frame loop: the only per-frame driver -------------------------------------------------
@@ -425,7 +461,7 @@ function step(dt: number, frame?: XRFrame) {
   const input = previewButtons(menu.step(backend().read(frame), ix, dt));
   ix.step(input, dt, clock);
   if (clearArmed >= 0 && !clearIsArmed()) { clearArmed = -1; menu.refresh(); }
-  maybeRecenter(clock);
+  moveTable(clock);
   view.sync(state, ix, dt);
   sound.setListener(camera.getWorldPosition(new THREE.Vector3()), camera.getWorldQuaternion(new THREE.Quaternion()));
   hands.update(state, ix, clock, renderer.xr.isPresenting);
@@ -518,7 +554,8 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   tune: TUNE,
   cardBias: () => cardBias.value,
   kit: () => spawnKit(),
-  items: () => Object.values(state.decklets).filter(d => d.kind).map(d => ({ id: d.id, kind: d.kind, bag: d.bag, counter: d.counter, dice: d.dice?.map(x => x.v), strokes: d.note?.strokes.length, w: d.note?.w, h: d.note?.h, pos: d.pos, tabled: d.tabled, heldBy: ix.heldBy(d.id) })),
+  items: () => Object.values(state.decklets).filter(d => d.kind).map(d => ({ id: d.id, kind: d.kind, bag: d.bag, counter: d.counter, dice: d.dice?.map(x => x.v), strokes: d.note?.strokes.length, w: d.note?.w, h: d.note?.h, pos: d.pos, quat: d.quat, tabled: d.tabled, heldBy: ix.heldBy(d.id) })),
+  tablePose: () => ({ pos: tableRoot.position.toArray(), yaw: tableRoot.rotation.y, ghost: ghost.visible ? { pos: ghost.position.toArray(), yaw: ghost.rotation.y } : null }),
   stroke: () => ix.stroke,
   transformButton: (hand: HandName) => hands.buttonPos(hand)?.toArray() ?? null,
   setCardFilter(ss: boolean, bias: number) { cardSS.value = ss ? 1 : 0; cardBias.value = bias; },

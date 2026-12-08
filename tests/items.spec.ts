@@ -129,3 +129,57 @@ test('notecard: draw on it with the other hand; grip it with both to resize', as
   expect(n.h!).toBeGreaterThan(0.05);
   expect(n.strokes).toBe(1);
 });
+
+// Local +Y (a label's top edge) of a tabled item, in table space.
+function topEdge(q: number[]) {
+  const [x, y, z, w] = q;
+  return [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)];
+}
+
+test('kit items face the seat; a bag can be gripped and moved, and faces you when set down', async ({ page }) => {
+  const t = await boot(page);
+  for (const it of await t.items()) {
+    // Top edge points away from the seat (0, z 0.44): the label reads upright from there.
+    const e = topEdge((it as any).quat);
+    const away = [it.pos[0] - 0, it.pos[2] - 0.44];
+    const n = Math.hypot(...away);
+    expect((e[0] * away[0] + e[2] * away[1]) / n).toBeGreaterThan(0.99);
+  }
+  const bag = (await t.items()).find(i => i.bag === 'dice')!;
+  await t.hand('right', { tip: BAG.dice }); await t.frames(30);
+  await t.hand('right', { grip: true }); await t.frames(5);
+  expect((await t.items()).find(i => i.id === bag.id)?.heldBy).toBe('right');
+  await t.hand('right', { tip: [0.42, 0.1, 0.25] }); await t.frames(30);
+  await t.hand('right', { tip: [0.42, 0.02, 0.25] }); await t.frames(30);
+  const head = (await page.evaluate(() => (window as any).__deckard.heldAxes('right'))).head as V3;
+  await t.hand('right', { grip: false }); await t.frames(5);
+  const moved = (await t.items()).find(i => i.id === bag.id)!;
+  expect(moved.tabled).toBe(true);
+  expect(moved.pos[2]).toBeGreaterThan(0.2);
+  const e = topEdge((moved as any).quat);
+  const away = [moved.pos[0] - head[0], moved.pos[2] - head[2]];
+  expect((e[0] * away[0] + e[2] * away[1]) / Math.hypot(...away)).toBeGreaterThan(0.99);
+});
+
+test('a note held in one hand stays still while the other hand draws on it', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('left', { tip: BAG.note }); await t.frames(30);
+  await t.hand('left', { trigger: true }); await t.frames(5);
+  await t.hand('left', { tip: [0, 0.2, 0.15] }); await t.frames(60);
+  const note = (await t.items()).find(i => i.heldBy === 'left')!;
+  const c = { ...(await page.evaluate(id => (window as any).__deckard.axes(id), note.id) as { x: V3; y: V3; z: V3 }), pos: note.pos };
+  // Right fingertip on the note's face, trigger down: drawing.
+  const at = (u: number, v: number, off = 0.002) => [0, 1, 2].map(k => c.pos[k] + c.x[k] * u + c.y[k] * v + c.z[k] * off) as V3;
+  await t.hand('right', { tip: at(-0.01, 0) }); await t.frames(30);
+  await t.hand('right', { trigger: true }); await t.frames(3);
+  const p0 = (await t.items()).find(i => i.id === note.id)!.pos;
+  // The holding hand wobbles 1 cm; the note must not follow while the stroke is live.
+  await t.hand('left', { tip: [0.01, 0.205, 0.15] });
+  await t.hand('right', { tip: at(0.01, 0.005) }); await t.frames(20);
+  const p1 = (await t.items()).find(i => i.id === note.id)!.pos;
+  expect(Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])).toBeLessThan(1e-6);
+  await t.hand('right', { trigger: false }); await t.frames(60);
+  const p2 = (await t.items()).find(i => i.id === note.id)!;
+  expect(p2.strokes).toBe(1);
+  expect(Math.hypot(p2.pos[0] - p0[0], p2.pos[1] - p0[1], p2.pos[2] - p0[2])).toBeGreaterThan(0.005); // back in the hand
+});
