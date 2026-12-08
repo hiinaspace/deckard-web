@@ -1,0 +1,37 @@
+import * as THREE from 'three';
+
+// Feel constants. Starting guesses from the old Udon build, to re-tune in the headset.
+// Override any of them from the URL: ?tune={"expandM":0.2}
+export const TUNE = {
+  /** Fingertip in grip space (WebXR grip: -Z forward, +Y up from the back of the hand). */
+  tipOffset: [0, -0.015, -0.075] as [number, number, number],
+  clickMs: 200,
+  tapMoveM: 0.03,
+  expandM: 0.16,
+  collapseM: 0.1,
+  tiltDeg: 30,
+  uprightDeg: 30,
+  tweenMs: 110,
+  previewDelayMs: 250,
+  previewMaxSpeed: 0.4,
+  previewDist: 0.42,
+  previewHeight: 0.2,
+  shakeSpeed: 0.55,
+  shakeReversals: 3,
+  shakeWindowMs: 900,
+  touchM: 0.035,
+  hoverMarginM: 0.008,
+  hoverAboveM: 0.04,
+  filterMinCutoff: 1.5,
+  filterBeta: 0.25,
+  pinchGripM: 0.012, // card edge inset from the fingertip when pinch-held
+};
+
+try {
+  const raw = new URLSearchParams(location.search).get('tune');
+  if (raw) Object.assign(TUNE, JSON.parse(raw));
+} catch (error) {
+  console.warn('bad ?tune=', error);
+}
+
+export const tipOffset = () => new THREE.Vector3(...TUNE.tipOffset);

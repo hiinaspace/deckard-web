@@ -1,0 +1,36 @@
+import { test } from '@playwright/test';
+
+// Not a check: renders a few scripted scenes to shots/ for a human look. Run with SHOTS=1.
+test.skip(!(globalThis as any).process?.env.SHOTS, 'set SHOTS=1 to render screenshots');
+test.use({ viewport: { width: 1280, height: 800 } });
+
+type V3 = [number, number, number];
+
+test('scenes', async ({ page }) => {
+  await page.goto('/?test&offline');
+  await page.waitForFunction(() => '__deckard' in window);
+  const d = (fn: string, ...a: unknown[]) => page.evaluate(([fn, a]) => (window as any).__deckard[fn as string](...(a as unknown[])), [fn, a] as const);
+  const hand = (n: string, s: object) => d('hand', n, s);
+  const frames = (k: number) => d('frames', k);
+  await d('loadFixture');
+  await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
+  await hand('left', { tip: [-0.35, 0.08, 0.2] as V3 });
+  await hand('right', { tip: [0.225, 0.01, 0.04] as V3 });
+  await frames(60);
+  await page.screenshot({ path: 'shots/1-table-hover-library.png' });
+  await hand('right', { trigger: true }); await frames(4);
+  await hand('right', { tip: [0.02, 0.18, 0.18] as V3 }); await frames(60);
+  await page.screenshot({ path: 'shots/2-drawn-card.png' });
+  await hand('right', { tip: [0, 0.01, 0.1] as V3 }); await frames(40);
+  await hand('right', { trigger: false }); await frames(5);
+  await hand('right', { tip: [-0.2, 0.01, 0.04] as V3 });
+  await hand('left', { tip: [-0.25, 0.01, 0.04] as V3 });
+  await frames(40);
+  await page.screenshot({ path: 'shots/3-preview-pile.png' });
+  await hand('right', { grip: true }); await frames(3);
+  await hand('left', { grip: true }); await frames(3);
+  await hand('left', { tip: [-0.38, 0.2, 0.12] as V3 });
+  await hand('right', { tip: [0.04, 0.2, 0.12] as V3 });
+  await frames(60);
+  await page.screenshot({ path: 'shots/4-spread-grid.png' });
+});

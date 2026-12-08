@@ -1,0 +1,16 @@
+#!/bin/bash
+# Installed on the Steam Frame as ~/bin/webxr-browser and added to Steam as "WebXR Browser".
+# Needs: flatpak --user install flathub org.chromium.Chromium (aarch64 build has OpenXR).
+# Usage: webxr-browser [URL] [extra chromium flags...]; WEBXR_HEADLESS=1 runs headless.
+URL="${1:-about:blank}"; [ $# -gt 0 ] && shift
+exec flatpak --user run --device=all \
+  --filesystem=/opt/steamvr:ro --filesystem=xdg-config/openxr:ro \
+  --env=XR_RUNTIME_JSON=/opt/steamvr/steamxr_linuxarm64.json \
+  org.chromium.Chromium \
+  --user-data-dir="$HOME/.cache/webxr-browser-profile" \
+  --enable-features=OpenXR \
+  --disable-seccomp-filter-sandbox \
+  --remote-debugging-port=9222 \
+  --no-first-run --no-default-browser-check \
+  ${WEBXR_HEADLESS:+--headless=new} \
+  "$@" "$URL"

@@ -1,0 +1,555 @@
+import * as THREE from 'three';
+import { CARD_H, CARD_T, CARD_W, GRID_DZ, TABLE } from './dims';
+import { OneEuro3 } from './filter';
+import { HANDS, type HandName, type InputFrame } from './input';
+import { gridHalfExtents, gridHit, gridLayout } from './layout';
+import { apply, visibleCard, type Decklet, type Op, type Result, type TableState, type Where } from './table';
+import { TUNE, tipOffset } from './tune';
+
+// The interaction core. One `step` per frame runs, in order: input → table space, cursor
+// filter, hover, gestures (releases then presses), held poses, the two-hand session, shake.
+// Nothing else has its own per-frame loop. Everything here works in table space.
+
+const X = new THREE.Vector3(1, 0, 0);
+const Y = new THREE.Vector3(0, 1, 0);
+const Z = new THREE.Vector3(0, 0, 1);
+const ONE = new THREE.Vector3(1, 1, 1);
+/** Tabled orientation at yaw 0: face up, card top pointing away from the player. */
+export const TABLE_BASE_Q = new THREE.Quaternion().setFromAxisAngle(X, -Math.PI / 2);
+export const TAP_Q = new THREE.Quaternion().setFromAxisAngle(Z, -Math.PI / 2);
+const FLIP_Y = new THREE.Quaternion().setFromAxisAngle(Y, Math.PI);
+
+export interface Hover { d: string; face: 'top' | 'bottom'; cell: number; dist: number }
+
+interface Pose { p: THREE.Vector3; q: THREE.Quaternion }
+
+interface Held {
+  d: string;
+  mode: 'pinch' | 'grip';
+  /** Grip-local → decklet transform (grip mode). */
+  offset: THREE.Matrix4;
+  /** Pinch on a tabled single waits one click-time to tell a tap from a pickup. */
+  pending: boolean;
+  downAt: number;
+  downTip: THREE.Vector3;
+  tween: { from: Pose; t0: number } | null;
+  /** Grip-relative orientation after the auto-upright latch. */
+  upright: THREE.Quaternion | null;
+}
+
+export interface HandRt {
+  name: HandName;
+  tracked: boolean;
+  gripP: THREE.Vector3;
+  gripQ: THREE.Quaternion;
+  tipRaw: THREE.Vector3;
+  tip: THREE.Vector3;
+  filter: OneEuro3;
+  trig: boolean;
+  grip: boolean;
+  trigDown: boolean;
+  trigUp: boolean;
+  gripDown: boolean;
+  gripUp: boolean;
+  hover: Hover | null;
+  held: Held | null;
+  flipPending: { d: string; t0: number } | null;
+  touching: boolean;
+  surfaceY: number;
+  vel: THREE.Vector3;
+  lastGripP: THREE.Vector3 | null;
+  shakeDir: THREE.Vector3 | null;
+  shakeFlips: number[];
+  shakeCooldown: number;
+  previewCard: string | null;
+  previewSince: number;
+}
+
+interface Session { d: string; first: HandName; grid: boolean }
+
+export function poseOf(d: Decklet): Pose {
+  return { p: new THREE.Vector3(...d.pos), q: new THREE.Quaternion(...d.quat) };
+}
+
+function writePose(d: Decklet, p: THREE.Vector3, q: THREE.Quaternion) {
+  d.pos[0] = p.x; d.pos[1] = p.y; d.pos[2] = p.z;
+  d.quat[0] = q.x; d.quat[1] = q.y; d.quat[2] = q.z; d.quat[3] = q.w;
+}
+
+export function deckletCells(d: Decklet) {
+  return d.layout.kind === 'grid' ? gridLayout(d.cards.length, d.layout.w, d.layout.h) : [];
+}
+
+export function deckletExtents(d: Decklet) {
+  const n = Math.max(d.cards.length, 1);
+  if (d.layout.kind === 'grid') return { ...gridHalfExtents(deckletCells(d)), thick: n * GRID_DZ };
+  return { hx: CARD_W / 2, hy: CARD_H / 2, thick: n * CARD_T };
+}
+
+/** Visual (tap-rotated) local→table matrix. */
+export function deckletMatrix(d: Decklet, out = new THREE.Matrix4()) {
+  const q = new THREE.Quaternion(...d.quat);
+  if (d.tapped) q.multiply(TAP_Q);
+  return out.compose(new THREE.Vector3(...d.pos), q, ONE);
+}
+
+function ease(a: number) { return a * a * (3 - 2 * a); }
+
+/** Orientation whose +Z faces `to` from `from`, with +Y as close to world up as possible. */
+function facing(from: THREE.Vector3, to: THREE.Vector3) {
+  const z = to.clone().sub(from).normalize();
+  const x = new THREE.Vector3().crossVectors(Y, z);
+  if (x.lengthSq() < 1e-6) x.set(1, 0, 0);
+  x.normalize();
+  const y = new THREE.Vector3().crossVectors(z, x);
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+/** Tabled orientation with the decklet's top edge snapped to the nearest table axis. */
+function tabledQuat(q: THREE.Quaternion) {
+  const ly = Y.clone().applyQuaternion(q);
+  let yaw = Math.atan2(-ly.x, -ly.z);
+  yaw = Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
+  return new THREE.Quaternion().setFromAxisAngle(Y, yaw).multiply(TABLE_BASE_Q);
+}
+
+export class Interaction {
+  hands: Record<HandName, HandRt>;
+  session: Session | null = null;
+  headP = new THREE.Vector3(0, 0.45, 0.45);
+  headQ = new THREE.Quaternion();
+  onOp: (op: Op, r: Result) => void = () => {};
+  onEvent: (msg: string) => void = () => {};
+  private tableInv = new THREE.Matrix4();
+
+  constructor(public state: TableState, private tableRoot: THREE.Object3D, public haptic: (h: HandName, amp: number, ms: number) => void) {
+    const mk = (name: HandName): HandRt => ({
+      name, tracked: false, gripP: new THREE.Vector3(), gripQ: new THREE.Quaternion(), tipRaw: new THREE.Vector3(), tip: new THREE.Vector3(),
+      filter: new OneEuro3(TUNE.filterMinCutoff, TUNE.filterBeta), trig: false, grip: false, trigDown: false, trigUp: false, gripDown: false, gripUp: false,
+      hover: null, held: null, flipPending: null, touching: false, surfaceY: 0, vel: new THREE.Vector3(), lastGripP: null,
+      shakeDir: null, shakeFlips: [], shakeCooldown: 0, previewCard: null, previewSince: 0,
+    });
+    this.hands = { left: mk('left'), right: mk('right') };
+  }
+
+  dispatch(op: Op): Result {
+    const r = apply(this.state, op);
+    this.onOp(op, r);
+    return r;
+  }
+
+  heldBy(id: string): HandName | null {
+    for (const h of HANDS) if (this.hands[h].held?.d === id) return h;
+    return null;
+  }
+
+  /** Clear holds on decklets that no longer exist (after a load or clear). */
+  reset() {
+    this.session = null;
+    for (const h of HANDS) {
+      const r = this.hands[h];
+      r.held = null; r.hover = null; r.flipPending = null; r.filter.reset();
+    }
+  }
+
+  step(input: InputFrame, dt: number, now: number) {
+    this.tableRoot.updateMatrixWorld();
+    this.tableInv.copy(this.tableRoot.matrixWorld).invert();
+    const m = new THREE.Matrix4().compose(input.headPos, input.headQuat, ONE).premultiply(this.tableInv);
+    m.decompose(this.headP, this.headQ, new THREE.Vector3());
+
+    for (const name of HANDS) this.readHand(this.hands[name], input.hands[name], dt);
+    for (const name of HANDS) this.updateHover(this.hands[name]);
+    for (const name of HANDS) this.releases(this.hands[name], now);
+    for (const name of HANDS) this.presses(this.hands[name], now);
+    for (const name of HANDS) this.updateHeld(this.hands[name], now);
+    this.updateSession();
+    for (const name of HANDS) this.updateShake(this.hands[name], dt, now);
+    for (const name of HANDS) this.updatePreview(this.hands[name], now);
+  }
+
+  // ---- input -------------------------------------------------------------------------
+
+  private readHand(h: HandRt, f: InputFrame['hands'][HandName], dt: number) {
+    h.tracked = f.tracked;
+    const m = new THREE.Matrix4().compose(f.gripPos, f.gripQuat, ONE).premultiply(this.tableInv);
+    m.decompose(h.gripP, h.gripQ, new THREE.Vector3());
+    if (f.tipPos) h.tipRaw.copy(f.tipPos).applyMatrix4(this.tableInv);
+    else h.tipRaw.copy(tipOffset()).applyQuaternion(h.gripQ).add(h.gripP);
+    h.filter.filter(h.tipRaw, dt, h.tip);
+    if (h.lastGripP && dt > 0) h.vel.lerp(h.gripP.clone().sub(h.lastGripP).divideScalar(dt), 0.5);
+    h.lastGripP = h.gripP.clone();
+    const trig = f.tracked && f.trigger;
+    const grip = f.tracked && f.grip;
+    h.trigDown = trig && !h.trig; h.trigUp = !trig && h.trig;
+    h.gripDown = grip && !h.grip; h.gripUp = !grip && h.grip;
+    h.trig = trig; h.grip = grip;
+    h.surfaceY = this.surfaceTopAt(h.tip.x, h.tip.z, null);
+    h.touching = Math.abs(h.tip.x) <= TABLE.w / 2 && Math.abs(h.tip.z) <= TABLE.d / 2 && h.tip.y - h.surfaceY < TUNE.touchM;
+  }
+
+  // ---- geometry ----------------------------------------------------------------------
+
+  /** Height of the highest tabled surface under (x, z), ignoring `skip`. */
+  surfaceTopAt(x: number, z: number, skip: string | null) {
+    let top = 0;
+    const inv = new THREE.Matrix4();
+    const p = new THREE.Vector3();
+    for (const d of Object.values(this.state.decklets)) {
+      if (!d.tabled || d.id === skip) continue;
+      const e = deckletExtents(d);
+      inv.copy(deckletMatrix(d)).invert();
+      p.set(x, d.pos[1], z).applyMatrix4(inv);
+      if (Math.abs(p.x) <= e.hx && Math.abs(p.y) <= e.hy) top = Math.max(top, d.pos[1] + e.thick);
+    }
+    return top;
+  }
+
+  hoverAt(tip: THREE.Vector3, exclude: string | null): Hover | null {
+    let best: Hover | null = null;
+    const inv = new THREE.Matrix4();
+    const l = new THREE.Vector3();
+    const m = TUNE.hoverMarginM;
+    for (const d of Object.values(this.state.decklets)) {
+      if (d.id === exclude) continue;
+      const e = deckletExtents(d);
+      inv.copy(deckletMatrix(d)).invert();
+      l.copy(tip).applyMatrix4(inv);
+      if (Math.abs(l.x) > e.hx + m || Math.abs(l.y) > e.hy + m) continue;
+      let face: 'top' | 'bottom' = 'top';
+      let dist: number;
+      if (d.tabled) {
+        if (l.z < -0.012 || l.z > e.thick + TUNE.hoverAboveM) continue;
+        dist = Math.abs(l.z - e.thick);
+      } else {
+        if (l.z < -0.03 || l.z > e.thick + 0.03) continue;
+        face = l.z >= e.thick / 2 ? 'top' : 'bottom';
+        dist = face === 'top' ? Math.abs(l.z - e.thick) : Math.abs(l.z);
+      }
+      let cell = -1;
+      if (d.layout.kind === 'grid') {
+        cell = gridHit(deckletCells(d), l.x, l.y, m);
+        if (cell < 0) continue;
+      }
+      if (!best || dist < best.dist) best = { d: d.id, face, cell, dist };
+    }
+    return best;
+  }
+
+  private updateHover(h: HandRt) {
+    const prev = h.hover?.d;
+    h.hover = h.tracked ? this.hoverAt(h.tip, h.held?.d ?? null) : null;
+    if (h.hover && h.hover.d !== prev) this.haptic(h.name, 0.12, 8);
+  }
+
+  private other(h: HandRt) { return this.hands[h.name === 'left' ? 'right' : 'left']; }
+
+  private gripMatrix(h: HandRt) { return new THREE.Matrix4().compose(h.gripP, h.gripQ, ONE); }
+
+  private latchOffset(h: HandRt, d: Decklet) {
+    const dm = new THREE.Matrix4().compose(new THREE.Vector3(...d.pos), new THREE.Quaternion(...d.quat), ONE);
+    return this.gripMatrix(h).invert().multiply(dm);
+  }
+
+  // ---- gestures ----------------------------------------------------------------------
+
+  private releases(h: HandRt, now: number) {
+    if (h.trigUp) {
+      if (h.flipPending) {
+        if (now - h.flipPending.t0 < TUNE.clickMs && this.dispatch({ t: 'flipFace', d: h.flipPending.d }).ok) {
+          this.haptic(h.name, 0.5, 30);
+          this.onEvent('flip face');
+        }
+        h.flipPending = null;
+      }
+      const held = h.held;
+      if (held?.mode === 'pinch') {
+        if (held.pending && now - held.downAt < TUNE.clickMs && h.tip.distanceTo(held.downTip) < TUNE.tapMoveM) {
+          h.held = null;
+          this.dispatch({ t: 'tap', d: held.d });
+          this.haptic(h.name, 0.6, 40);
+          this.onEvent('tap');
+        } else if (held.pending) {
+          h.held = null; // released while still undecided: leave it where it was
+        } else this.release(h);
+      }
+    }
+    if (h.gripUp && h.held?.mode === 'grip') {
+      if (this.session && this.session.d === h.held.d) this.endSession(h);
+      else this.release(h);
+    }
+  }
+
+  private presses(h: HandRt, now: number) {
+    const o = this.other(h);
+    if (h.gripDown) {
+      if (h.held?.mode === 'pinch') {
+        const d = this.state.decklets[h.held.d];
+        if (d) {
+          if (h.held.pending) this.liftOff(h, d, now);
+          h.held.mode = 'grip';
+          h.held.tween = null;
+          h.held.offset = this.latchOffset(h, d);
+        }
+      } else if (!h.held && h.hover) {
+        const d = this.state.decklets[h.hover.d];
+        if (d && o.held?.d === d.id) this.startSession(h, o, d, now);
+        else if (d) this.grab(h, d, 'grip', now);
+      }
+    }
+    if (h.trigDown && !h.held && h.hover) {
+      const d = this.state.decklets[h.hover.d];
+      if (!d) return;
+      const otherHolds = o.held?.d === d.id;
+      if (d.cards.length === 1) {
+        if (otherHolds) h.flipPending = { d: d.id, t0: now };
+        else this.grab(h, d, 'pinch', now);
+        return;
+      }
+      if (otherHolds && this.session?.d === d.id) return;
+      const at: Where = d.layout.kind === 'grid' ? h.hover.cell : h.hover.face === 'bottom' ? 'bottom' : 'top';
+      this.drawInto(h, d, at, now);
+    }
+  }
+
+  private drawInto(h: HandRt, src: Decklet, at: Where, now: number) {
+    // Start the drawn card where it sat in the source, then tween it into the pinch.
+    const e = deckletExtents(src);
+    const m = deckletMatrix(src);
+    let start: Pose;
+    if (src.layout.kind === 'grid' && typeof at === 'number') {
+      const c = deckletCells(src)[at];
+      start = { p: new THREE.Vector3(c.x, c.y, at * GRID_DZ).applyMatrix4(m), q: new THREE.Quaternion(...src.quat) };
+    } else {
+      const z = at === 'bottom' ? 0 : e.thick;
+      start = { p: new THREE.Vector3(0, 0, z).applyMatrix4(m), q: new THREE.Quaternion(...src.quat) };
+    }
+    // A drawn card is held front-toward-you; if its back was showing, start it flipped.
+    const showingBack = at === 'bottom' ? src.faceUp : !src.faceUp;
+    if (showingBack) start.q.multiply(FLIP_Y);
+    const r = this.dispatch({ t: 'draw', from: src.id, at });
+    if (!r.ok || !r.created) return;
+    const d = this.state.decklets[r.created];
+    writePose(d, start.p, start.q);
+    h.held = { d: d.id, mode: 'pinch', offset: new THREE.Matrix4(), pending: false, downAt: now, downTip: h.tip.clone(), tween: { from: start, t0: now }, upright: null };
+    this.haptic(h.name, 0.35, 20);
+    this.onEvent('draw');
+  }
+
+  private grab(h: HandRt, d: Decklet, mode: 'pinch' | 'grip', now: number) {
+    const pending = mode === 'pinch' && d.tabled;
+    h.held = { d: d.id, mode, offset: this.latchOffset(h, d), pending, downAt: now, downTip: h.tip.clone(), tween: null, upright: null };
+    if (!pending) this.liftOff(h, d, now);
+    this.haptic(h.name, 0.3, 20);
+  }
+
+  /** A held decklet leaves the table; a pinched card un-taps and tweens into the fingers. */
+  private liftOff(h: HandRt, d: Decklet, now: number) {
+    const held = h.held!;
+    held.pending = false;
+    if (d.tapped && held.mode === 'pinch') this.dispatch({ t: 'tap', d: d.id });
+    d.tabled = false;
+    if (held.mode === 'pinch') held.tween = { from: poseOf(d), t0: now };
+  }
+
+  private release(h: HandRt) {
+    const held = h.held;
+    h.held = null;
+    if (!held) return;
+    const d = this.state.decklets[held.d];
+    if (!d) return;
+    const hv = this.hoverAt(h.tip, d.id);
+    if (hv) {
+      const tgt = this.state.decklets[hv.d];
+      const at: Where = tgt.layout.kind === 'grid' && hv.cell >= 0 ? hv.cell : tgt.tabled ? 'top' : hv.face;
+      if (this.dispatch({ t: 'merge', src: d.id, dst: tgt.id, at }).ok) {
+        this.haptic(h.name, 0.4, 25);
+        this.onEvent(`merge ${typeof at === 'number' ? 'into spread' : at}`);
+        return;
+      }
+    }
+    if (h.touching) {
+      const n = Z.clone().applyQuaternion(new THREE.Quaternion(...d.quat));
+      if (n.y < -0.3) this.dispatch({ t: 'turnOver', d: d.id });
+      const q = tabledQuat(new THREE.Quaternion(...d.quat));
+      const at = held.mode === 'pinch' ? h.tip : new THREE.Vector3(...d.pos);
+      const y = this.placeHeight(d, at.x, at.z, q);
+      this.dispatch({ t: 'place', d: d.id, pos: [at.x, y, at.z], quat: [q.x, q.y, q.z, q.w], tabled: true });
+      this.haptic(h.name, 0.25, 20);
+    } else {
+      this.dispatch({ t: 'place', d: d.id, pos: [...d.pos], quat: [...d.quat], tabled: false });
+    }
+  }
+
+  /** Height to drop `d` at so it lands on top of whatever its footprint overlaps. */
+  private placeHeight(d: Decklet, x: number, z: number, q: THREE.Quaternion) {
+    const e = deckletExtents(d);
+    const vq = q.clone();
+    if (d.tapped) vq.multiply(TAP_Q);
+    let top = 0;
+    for (const [sx, sy] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const c = new THREE.Vector3(sx * e.hx * 0.9, sy * e.hy * 0.9, 0).applyQuaternion(vq);
+      top = Math.max(top, this.surfaceTopAt(x + c.x, z + c.z, d.id));
+    }
+    return top + 0.0002;
+  }
+
+  // ---- held poses --------------------------------------------------------------------
+
+  private updateHeld(h: HandRt, now: number) {
+    const held = h.held;
+    if (!held) return;
+    const d = this.state.decklets[held.d];
+    if (!d) { h.held = null; return; }
+    if (held.pending) {
+      if (now - held.downAt >= TUNE.clickMs || h.tip.distanceTo(held.downTip) >= TUNE.tapMoveM) this.liftOff(h, d, now);
+      else return;
+    }
+    if (this.session?.d === d.id) return;
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    if (held.mode === 'grip') {
+      this.gripMatrix(h).multiply(held.offset).decompose(p, q, new THREE.Vector3());
+    } else {
+      if (!held.upright) {
+        q.copy(h.gripQ).multiply(new THREE.Quaternion().setFromAxisAngle(X, -THREE.MathUtils.degToRad(TUNE.tiltDeg)));
+        p.copy(this.pinchCenter(h, q));
+        const n = Z.clone().applyQuaternion(q);
+        const toHead = this.headP.clone().sub(p).normalize();
+        if (n.dot(toHead) > Math.cos(THREE.MathUtils.degToRad(TUNE.uprightDeg))) {
+          // Finger emulation: once per pickup, spin the card to face the viewer, upright.
+          const target = facing(p, this.headP);
+          held.upright = h.gripQ.clone().invert().multiply(target);
+          held.tween = { from: poseOf(d), t0: now };
+        }
+      }
+      if (held.upright) q.copy(h.gripQ).multiply(held.upright);
+      p.copy(this.pinchCenter(h, q));
+    }
+    if (held.tween) {
+      const a = Math.min(1, (now - held.tween.t0) / TUNE.tweenMs);
+      const k = ease(a);
+      p.lerpVectors(held.tween.from.p, p, k);
+      q.slerpQuaternions(held.tween.from.q, q, k);
+      if (a >= 1) held.tween = null;
+    }
+    writePose(d, p, q);
+  }
+
+  /** Card center when pinched at its bottom edge by the fingertip. */
+  private pinchCenter(h: HandRt, q: THREE.Quaternion) {
+    return new THREE.Vector3(0, CARD_H / 2 - TUNE.pinchGripM, 0).applyQuaternion(q).add(h.tip);
+  }
+
+  // ---- two-hand session --------------------------------------------------------------
+
+  private startSession(h: HandRt, o: HandRt, d: Decklet, now: number) {
+    const oh = o.held!;
+    if (oh.pending) this.liftOff(o, d, now);
+    oh.mode = 'grip';
+    oh.tween = null;
+    oh.offset = this.latchOffset(o, d);
+    h.held = { d: d.id, mode: 'grip', offset: this.latchOffset(h, d), pending: false, downAt: now, downTip: h.tip.clone(), tween: null, upright: null };
+    this.session = { d: d.id, first: o.name, grid: d.layout.kind === 'grid' };
+    this.haptic(h.name, 0.3, 20);
+  }
+
+  private endSession(h: HandRt) {
+    const s = this.session!;
+    this.session = null;
+    const d = this.state.decklets[s.d];
+    h.held = null;
+    const r = this.other(h);
+    if (!d || !r.held) return;
+    r.held.offset = this.latchOffset(r, d);
+    this.dispatch({ t: 'setLayout', d: d.id, layout: d.layout });
+    this.haptic(h.name, 0.2, 15);
+  }
+
+  private updateSession() {
+    const s = this.session;
+    if (!s) return;
+    const d = this.state.decklets[s.d];
+    if (!d) { this.session = null; return; }
+    const L = this.hands.left.tip;
+    const R = this.hands.right.tip;
+    const sep = L.distanceTo(R);
+    const canGrid = d.faceUp && d.cards.length > 1;
+    if (!s.grid && canGrid && sep > TUNE.expandM) {
+      s.grid = true;
+      this.haptic('left', 0.3, 20); this.haptic('right', 0.3, 20);
+    } else if (s.grid && sep < TUNE.collapseM) {
+      s.grid = false;
+      d.layout = { kind: 'stack' };
+      d.rev++;
+      const first = this.hands[s.first];
+      first.held!.offset = this.latchOffset(first, d);
+      this.haptic('left', 0.3, 20); this.haptic('right', 0.3, 20);
+    }
+    if (!s.grid) {
+      const first = this.hands[s.first];
+      const p = new THREE.Vector3(); const q = new THREE.Quaternion();
+      this.gripMatrix(first).multiply(first.held!.offset).decompose(p, q, new THREE.Vector3());
+      writePose(d, p, q);
+      return;
+    }
+    // Spread: a vertical rectangle between the hands, facing the viewer.
+    const mid = L.clone().add(R).multiplyScalar(0.5);
+    const n = this.headP.clone().sub(mid); n.y = 0;
+    if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+    n.normalize();
+    const x = new THREE.Vector3().crossVectors(Y, n).normalize();
+    const width = Math.abs(R.clone().sub(L).dot(x));
+    const height = Math.abs(R.y - L.y);
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, Y, n));
+    if (d.layout.kind !== 'grid') d.rev++;
+    d.layout = { kind: 'grid', w: width + CARD_W * 0.5, h: height + CARD_H };
+    d.tapped = false;
+    writePose(d, mid, q);
+  }
+
+  // ---- shake to shuffle --------------------------------------------------------------
+
+  private updateShake(h: HandRt, _dt: number, now: number) {
+    const held = h.held;
+    const d = held && this.state.decklets[held.d];
+    if (!held || held.mode !== 'grip' || !d || d.cards.length < 2 || this.session) {
+      h.shakeFlips.length = 0; h.shakeDir = null;
+      return;
+    }
+    if (h.vel.length() > TUNE.shakeSpeed) {
+      const dir = h.vel.clone().normalize();
+      if (h.shakeDir && dir.dot(h.shakeDir) < -0.3) h.shakeFlips.push(now);
+      h.shakeDir = dir;
+    }
+    h.shakeFlips = h.shakeFlips.filter(t => now - t < TUNE.shakeWindowMs);
+    if (h.shakeFlips.length >= TUNE.shakeReversals && now > h.shakeCooldown) {
+      this.dispatch({ t: 'shuffle', d: d.id });
+      this.haptic(h.name, 0.8, 80);
+      this.onEvent('shuffle');
+      h.shakeFlips.length = 0;
+      h.shakeCooldown = now + 1000;
+    }
+  }
+
+  // ---- preview -----------------------------------------------------------------------
+
+  private updatePreview(h: HandRt, now: number) {
+    let card: string | null = null;
+    if (h.hover && !h.held && h.vel.length() < TUNE.previewMaxSpeed) {
+      const d = this.state.decklets[h.hover.d];
+      if (d) card = visibleCard(this.state, d, h.hover.face, h.hover.cell);
+    }
+    if (card !== h.previewCard) { h.previewCard = card; h.previewSince = now; }
+  }
+
+  /** Cards to preview now, at most one per hand, de-duplicated. */
+  previews(now: number): { hand: HandName; card: string }[] {
+    const out: { hand: HandName; card: string }[] = [];
+    for (const name of HANDS) {
+      const h = this.hands[name];
+      if (h.previewCard && now - h.previewSince >= TUNE.previewDelayMs && !out.some(o => o.card === h.previewCard)) out.push({ hand: name, card: h.previewCard });
+    }
+    return out;
+  }
+}

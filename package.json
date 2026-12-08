@@ -1,0 +1,24 @@
+{
+  "name": "deckard-web",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Unlicense",
+  "type": "module",
+  "author": "Hiina <hiina@hiina.space>",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "dev:lan": "vite --host 0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "verify": "playwright test"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/three": "^0.187.0",
+    "iwer": "^2.9.2",
+    "typescript": "^5.9.2",
+    "vite": "^8.4.1"
+  }
+}

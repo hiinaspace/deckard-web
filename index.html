@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Deckard</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1d2026; font: 14px/1.4 system-ui, sans-serif; color: #e8e6e1; }
+    #app { position: fixed; inset: 0; }
+    #panel { position: fixed; top: 12px; left: 12px; width: 340px; background: #262a33ee; border: 1px solid #3a404c; border-radius: 8px; padding: 12px; }
+    #panel.collapsed > :not(header) { display: none; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    h1 { font-size: 16px; margin: 0; }
+    textarea { width: 100%; box-sizing: border-box; height: 140px; margin: 8px 0; background: #1b1e24; color: inherit; border: 1px solid #3a404c; border-radius: 4px; font: 12px ui-monospace, monospace; }
+    button { background: #3a4252; color: inherit; border: 1px solid #4d5668; border-radius: 4px; padding: 5px 10px; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #vr { background: #2f6f4f; border-color: #3f8f66; font-weight: 600; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; }
+    #status { margin-top: 8px; color: #b9c2cf; min-height: 1.4em; }
+    details { margin-top: 8px; color: #b9c2cf; }
+    kbd { background: #1b1e24; border: 1px solid #3a404c; border-radius: 3px; padding: 0 4px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="panel">
+    <header><h1>Deckard</h1><div class="row"><button id="vr" disabled>Checking VR…</button><button id="hide">–</button></div></header>
+    <textarea id="deck" spellcheck="false" aria-label="Decklist"></textarea>
+    <div class="row"><button id="load">Load decklist</button><button id="fixture">Offline test deck</button><button id="clear">Clear table</button></div>
+    <div id="status"></div>
+    <details open>
+      <summary>Controls</summary>
+      <p><b>VR:</b> trigger handles single cards (draw, pick up, quick click to tap; quick click on a card held in your other hand flips a double-faced card). Grip handles groups (pick up; grip one deck with both hands and pull apart to spread it; shake to shuffle). Release over a deck to put a card on it. Turn a card face-down before setting it down to place it face-down. Hold both grips and both triggers for 1.5 s to move the table to your hands.</p>
+      <p><b>Desktop:</b> the mouse is one hand (<span id="active">right</span>). <kbd>Left click</kbd> trigger, <kbd>Right click</kbd> grip, <kbd>Q</kbd> switch hands (the other stays put and keeps holding), <kbd>Wheel</kbd> lift the hand.</p>
+      <p>Card data and images © Wizards of the Coast, via <a href="https://scryfall.com" style="color:#9cc">Scryfall</a>. Not affiliated.</p>
+    </details>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

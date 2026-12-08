@@ -1,0 +1,35 @@
+# deckard-web
+
+A WebXR card table for Magic: the Gathering, in the browser: paste a decklist, then draw, tap,
+spread, shuffle and flip cards with your hands. Works with VR controllers, hand tracking, or a
+mouse on a flat screen. A port of the interaction ideas from
+[deckard](https://github.com/hiinaspace/deckard) (a VRChat world) to the web, so it is easy to
+try and to hack on. Single player for now; peer-to-peer multiplayer is planned.
+
+## Controls
+
+**VR.** Point with your fingertip; the cursor sits on whatever you touch.
+- *Trigger* acts on one card: draw the top card of a deck, pick up a card, quick-click to tap or
+  untap. Quick-click a double-faced card held in your other hand to flip it.
+- *Grip* acts on groups: pick up a whole deck. Grip one deck with both hands and pull apart to
+  spread it out; push together to stack it again. Shake a gripped deck to shuffle.
+- Release a card over a deck to put it on top. Turn a card face-down before setting it on the
+  table to place it face-down.
+- Hovering a face-up card shows a large preview.
+- Hold both grips and both triggers for 1.5 s to move the table to your hands.
+
+**Desktop.** The mouse is one hand: left click = trigger, right click = grip, Q = switch hands
+(the other one stays where it is and keeps holding), wheel = lift the hand.
+
+## Run it
+
+```sh
+npm install
+npm run dev     # then open http://127.0.0.1:5173
+```
+
+Add `?offline` to use a built-in test deck with no network. In a headset browser, open the page
+over `localhost` (for example with an `ssh -R` tunnel) or HTTPS; WebXR needs a secure context.
+
+Card data and images © Wizards of the Coast, via [Scryfall](https://scryfall.com). Not affiliated
+with or endorsed by either. Code is public domain (Unlicense).

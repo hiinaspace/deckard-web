@@ -1,0 +1,124 @@
+import * as THREE from 'three';
+
+// Seam 1: every input backend fills the same per-frame struct, in world space.
+// The interaction core never knows whether it came from WebXR, the mouse or a test script.
+
+export type HandName = 'left' | 'right';
+export const HANDS: HandName[] = ['left', 'right'];
+
+export interface HandFrame {
+  tracked: boolean;
+  gripPos: THREE.Vector3;
+  gripQuat: THREE.Quaternion;
+  trigger: boolean;
+  grip: boolean;
+  /** Set when the backend knows the fingertip directly (hand tracking, mouse). */
+  tipPos?: THREE.Vector3;
+}
+
+export interface InputFrame {
+  headPos: THREE.Vector3;
+  headQuat: THREE.Quaternion;
+  hands: Record<HandName, HandFrame>;
+}
+
+export interface InputBackend {
+  read(frame?: XRFrame): InputFrame;
+  haptic(hand: HandName, amp: number, ms: number): void;
+}
+
+export function emptyFrame(): InputFrame {
+  const hand = (): HandFrame => ({ tracked: false, gripPos: new THREE.Vector3(), gripQuat: new THREE.Quaternion(), trigger: false, grip: false });
+  return { headPos: new THREE.Vector3(0, 1.5, 0.4), headQuat: new THREE.Quaternion(), hands: { left: hand(), right: hand() } };
+}
+
+/** Analog button with hysteresis, so a resting finger on Index grips doesn't chatter. */
+function hyst(prev: boolean, value: number) {
+  return prev ? value > 0.35 : value > 0.6;
+}
+
+export class XRInput implements InputBackend {
+  private frameOut = emptyFrame();
+  private sources: Partial<Record<HandName, XRInputSource>> = {};
+  constructor(private renderer: THREE.WebGLRenderer) {}
+
+  read(frame?: XRFrame): InputFrame {
+    const out = this.frameOut;
+    const ref = this.renderer.xr.getReferenceSpace();
+    for (const h of Object.values(out.hands)) h.tracked = false;
+    if (!frame || !ref) return out;
+    const viewer = frame.getViewerPose(ref);
+    if (viewer) {
+      const t = viewer.transform;
+      out.headPos.set(t.position.x, t.position.y, t.position.z);
+      out.headQuat.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
+    }
+    this.sources = {};
+    for (const src of frame.session.inputSources) {
+      if (src.handedness !== 'left' && src.handedness !== 'right') continue;
+      const h = out.hands[src.handedness];
+      this.sources[src.handedness] = src;
+      if (src.hand) {
+        this.readHand(frame, ref, src.hand, h);
+        continue;
+      }
+      const pose = frame.getPose(src.gripSpace ?? src.targetRaySpace, ref);
+      if (!pose) continue;
+      h.tracked = true;
+      h.tipPos = undefined;
+      const t = pose.transform;
+      h.gripPos.set(t.position.x, t.position.y, t.position.z);
+      h.gripQuat.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
+      const b = src.gamepad?.buttons;
+      h.trigger = hyst(h.trigger, b?.[0]?.value ?? 0);
+      h.grip = hyst(h.grip, b?.[1]?.value ?? 0);
+    }
+    return out;
+  }
+
+  // Hand tracking: wrist as grip, index tip as fingertip, thumb–index pinch as trigger,
+  // middle and ring curled to the palm as grip. Untuned; controllers are the v1 target.
+  private readHand(frame: XRFrame, ref: XRReferenceSpace, hand: XRHand, h: HandFrame) {
+    const pose = (j: XRHandJoint) => {
+      const space = hand.get(j);
+      return space ? frame.getJointPose?.(space, ref) : undefined;
+    };
+    const wrist = pose('wrist');
+    const index = pose('index-finger-tip');
+    const thumb = pose('thumb-tip');
+    const middle = pose('middle-finger-tip');
+    const palm = pose('middle-finger-metacarpal');
+    if (!wrist || !index || !thumb) return;
+    h.tracked = true;
+    const p = (j: XRJointPose) => new THREE.Vector3(j.transform.position.x, j.transform.position.y, j.transform.position.z);
+    h.gripPos.copy(p(wrist));
+    const o = wrist.transform.orientation;
+    h.gripQuat.set(o.x, o.y, o.z, o.w);
+    h.tipPos = p(index);
+    const pinch = p(thumb).distanceTo(h.tipPos);
+    h.trigger = h.trigger ? pinch < 0.03 : pinch < 0.015;
+    if (middle && palm) {
+      const curl = p(middle).distanceTo(p(palm));
+      h.grip = h.grip ? curl < 0.07 : curl < 0.05;
+    }
+  }
+
+  haptic(hand: HandName, amp: number, ms: number) {
+    const gp = this.sources[hand]?.gamepad as (Gamepad & { hapticActuators?: { pulse(a: number, d: number): Promise<boolean> }[] }) | undefined;
+    if (!gp) return;
+    try {
+      if (gp.hapticActuators?.[0]) void gp.hapticActuators[0].pulse(amp, ms);
+      else void gp.vibrationActuator?.playEffect('dual-rumble', { duration: ms, strongMagnitude: amp, weakMagnitude: amp });
+    } catch (error) {
+      console.warn('haptics', error);
+    }
+  }
+}
+
+/** Test backend: scripts set tips in table space; see main.ts `__deckard`. */
+export class ScriptInput implements InputBackend {
+  frame = emptyFrame();
+  haptics: { hand: HandName; amp: number; ms: number }[] = [];
+  read() { return this.frame; }
+  haptic(hand: HandName, amp: number, ms: number) { this.haptics.push({ hand, amp, ms }); }
+}

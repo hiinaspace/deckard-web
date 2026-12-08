@@ -1,0 +1,262 @@
+import * as THREE from 'three';
+import { fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
+import { MAT } from './dims';
+import { FlatInput } from './flat';
+import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend } from './input';
+import { deckletCells, deckletMatrix, Interaction, TABLE_BASE_Q } from './interaction';
+import { GRID_DZ } from './dims';
+import { emptyTable, type CardDef, type Op, type TableState } from './table';
+import { tipOffset } from './tune';
+import { HandsView, TableView } from './view';
+
+const params = new URLSearchParams(location.search);
+const TEST = params.has('test');
+const SAVE_KEY = 'deckard-web:table:v1';
+const TABLE_KEY = 'deckard-web:table-pose:v1';
+
+// ---- renderer and scene ------------------------------------------------------------------
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.getElementById('app')!.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1d2026);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(0.5, 2, 1);
+scene.add(sun);
+const floor = new THREE.GridHelper(8, 32, 0x444a55, 0x30343c);
+scene.add(floor);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.02, 50);
+
+const tex = new Textures(renderer);
+tex.network = !params.has('offline');
+const view = new TableView(tex);
+scene.add(view.root);
+const tableRoot = view.root;
+
+function loadTablePose() {
+  try {
+    const p = JSON.parse(localStorage.getItem(TABLE_KEY) ?? 'null');
+    if (p && !TEST) { tableRoot.position.fromArray(p.pos); tableRoot.rotation.y = p.yaw; return; }
+  } catch { /* default */ }
+  tableRoot.position.set(0, 0.76, -0.4);
+}
+loadTablePose();
+
+camera.position.copy(tableRoot.position).add(new THREE.Vector3(0, 0.55, 0.44));
+camera.lookAt(tableRoot.position.clone().add(new THREE.Vector3(0, 0, -0.02)));
+
+// ---- state ------------------------------------------------------------------------------
+
+let state: TableState = emptyTable(TEST ? 1234 : undefined);
+const xrInput = new XRInput(renderer);
+const flatInput = new FlatInput(camera, renderer.domElement, tableRoot);
+const scriptInput = new ScriptInput();
+const backend = (): InputBackend => (renderer.xr.isPresenting ? xrInput : TEST ? scriptInput : flatInput);
+
+const ix = new Interaction(state, tableRoot, (h, amp, ms) => backend().haptic(h, amp, ms));
+const hands = new HandsView(tex);
+tableRoot.add(hands.group);
+
+const statusEl = document.getElementById('status')!;
+const status = (s: string) => { statusEl.textContent = s; };
+const opLog: Op[] = [];
+let saveTimer = 0;
+ix.onOp = (op, r) => {
+  if (!r.ok) { console.debug('op refused', op.t, r.why); return; }
+  opLog.push(op);
+  if (!TEST) { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => localStorage.setItem(SAVE_KEY, JSON.stringify(state)), 300); }
+};
+ix.onEvent = msg => console.debug('event', msg);
+
+function setState(s: TableState) {
+  state = s;
+  ix.state = s;
+  ix.reset();
+}
+
+const tabledQ = () => [TABLE_BASE_Q.x, TABLE_BASE_Q.y, TABLE_BASE_Q.z, TABLE_BASE_Q.w] as [number, number, number, number];
+
+function spawnDeck(defs: CardDef[], deck: string[], x: number, faceUp: boolean, shuffle: boolean) {
+  return ix.dispatch({ t: 'spawn', defs, deck, faceUp, shuffle, pos: [x, 0.0002, 0.04], quat: tabledQ(), tabled: true });
+}
+
+function newTable() {
+  setState(emptyTable(TEST ? 1234 : undefined));
+  localStorage.removeItem(SAVE_KEY);
+}
+
+function loadFixture() {
+  newTable();
+  const fx = fixtureDecks();
+  spawnDeck(fx.defs, fx.library, MAT.w / 2 - 0.08, false, true);
+  spawnDeck([], fx.pile, -MAT.w / 2 + 0.08, true, false);
+  status('Loaded the offline fixture: a face-down library (right) and a face-up pile (left).');
+}
+
+async function loadDeck(text: string) {
+  const lines = parseDeck(text);
+  if (!lines.length) { status('No cards in that list.'); return; }
+  try {
+    const { defs, deck, missing } = await resolveDeck(lines, status);
+    if (!deck.length) { status(`Nothing found. Missing: ${missing.join(', ')}`); return; }
+    newTable();
+    spawnDeck(defs, deck, MAT.w / 2 - 0.08, false, true);
+    status(`Loaded ${deck.length} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}. Library is face-down on the right.`);
+  } catch (error) {
+    status(`Deck load failed: ${error}`);
+  }
+}
+
+function restore() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as TableState | null;
+    if (s?.v === 1 && Object.keys(s.decklets).length) { setState(s); status('Restored the last table from this browser.'); return true; }
+  } catch { /* ignore */ }
+  return false;
+}
+
+// ---- UI --------------------------------------------------------------------------------
+
+const deckText = document.getElementById('deck') as HTMLTextAreaElement;
+deckText.value = localStorage.getItem('deckard-web:decklist') ?? SAMPLE_DECK;
+document.getElementById('load')!.addEventListener('click', () => {
+  localStorage.setItem('deckard-web:decklist', deckText.value);
+  void loadDeck(deckText.value);
+});
+document.getElementById('fixture')!.addEventListener('click', loadFixture);
+document.getElementById('clear')!.addEventListener('click', () => { newTable(); status('Empty table.'); });
+document.getElementById('hide')!.addEventListener('click', () => document.getElementById('panel')!.classList.toggle('collapsed'));
+const activeEl = document.getElementById('active')!;
+flatInput.onSwitch = h => { activeEl.textContent = h; };
+
+const vrButton = document.getElementById('vr') as HTMLButtonElement;
+async function setupVR() {
+  if (!navigator.xr) { vrButton.textContent = 'No WebXR here'; return; }
+  const ok = await navigator.xr.isSessionSupported('immersive-vr').catch(() => false);
+  if (!ok) { vrButton.textContent = 'VR not available'; return; }
+  vrButton.disabled = false;
+  vrButton.textContent = 'Enter VR';
+  vrButton.addEventListener('click', async () => {
+    const session = await navigator.xr!.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
+    await renderer.xr.setSession(session);
+    session.addEventListener('end', () => ix.reset());
+  });
+}
+void setupVR();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---- recenter: in VR, hold both grips and both triggers on nothing for 1.5 s -------------
+
+let recenterSince = 0;
+function maybeRecenter(now: number) {
+  if (!renderer.xr.isPresenting) { recenterSince = 0; return; }
+  const all = HANDS.every(n => { const h = ix.hands[n]; return h.trig && h.grip && !h.held && h.tracked; });
+  if (!all) { recenterSince = 0; return; }
+  if (!recenterSince) { recenterSince = now; return; }
+  if (now - recenterSince < 1500) return;
+  recenterSince = 0;
+  const f = xrInput.read();
+  const tipW = (n: HandName) => tipOffset().applyQuaternion(f.hands[n].gripQuat).add(f.hands[n].gripPos);
+  const L = tipW('left'), R = tipW('right');
+  const mid = L.clone().add(R).multiplyScalar(0.5);
+  const toHead = f.headPos.clone().sub(mid); toHead.y = 0;
+  tableRoot.position.set(mid.x, Math.min(L.y, R.y), mid.z);
+  tableRoot.rotation.set(0, Math.atan2(toHead.x, toHead.z), 0);
+  localStorage.setItem(TABLE_KEY, JSON.stringify({ pos: tableRoot.position.toArray(), yaw: tableRoot.rotation.y }));
+  ix.reset();
+  HANDS.forEach(n => xrInput.haptic(n, 0.8, 120));
+}
+
+// ---- frame loop: the only per-frame driver -------------------------------------------------
+
+let last = performance.now();
+let clock = 0;
+function step(dt: number, frame?: XRFrame) {
+  clock += dt * 1000;
+  const input = backend().read(frame);
+  ix.step(input, dt, clock);
+  maybeRecenter(clock);
+  view.sync(state, ix);
+  hands.update(state, ix, clock);
+}
+
+renderer.setAnimationLoop((t, frame) => {
+  const dt = Math.min(0.05, Math.max(0, (t - last) / 1000));
+  last = t;
+  if (!TEST) step(dt, frame);
+  renderer.render(scene, camera);
+});
+
+// ---- test API ---------------------------------------------------------------------------
+
+function summary() {
+  return {
+    decklets: Object.values(state.decklets).map(d => ({
+      id: d.id, n: d.cards.length, faceUp: d.faceUp, tapped: d.tapped, tabled: d.tabled, layout: d.layout.kind,
+      pos: d.pos.map(v => Math.round(v * 1000) / 1000), heldBy: ix.heldBy(d.id),
+      top: state.defs[state.cards[d.cards[0]]?.def]?.name, order: d.cards.join(','),
+      faces: d.cards.map(c => state.cards[c].face),
+    })),
+    hands: Object.fromEntries(HANDS.map(n => [n, { hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null, touching: ix.hands[n].touching }])),
+    session: ix.session,
+    previews: ix.previews(clock),
+    ops: opLog.map(o => o.t),
+  };
+}
+
+interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?: boolean; roll?: number; yaw?: number }
+(window as unknown as { __deckard: unknown }).__deckard = {
+  loadFixture,
+  summary,
+  frames(n: number, dt = 1 / 72) { for (let i = 0; i < n; i++) step(dt); renderer.render(scene, camera); return summary(); },
+  /** Set a scripted hand: `tip` in table space; roll/yaw in degrees about the grip's Z/Y. */
+  hand(name: HandName, s: ScriptHand) {
+    const h = scriptInput.frame.hands[name];
+    h.tracked = true;
+    if (s.trigger !== undefined) h.trigger = s.trigger;
+    if (s.grip !== undefined) h.grip = s.grip;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, THREE.MathUtils.degToRad(s.yaw ?? 0), THREE.MathUtils.degToRad(s.roll ?? 0), 'YXZ'));
+    q.premultiply(tableRoot.quaternion);
+    h.gripQuat.copy(q);
+    if (s.tip) {
+      tableRoot.updateMatrixWorld();
+      const tipW = new THREE.Vector3(...s.tip).applyMatrix4(tableRoot.matrixWorld);
+      h.gripPos.copy(tipW).sub(tipOffset().applyQuaternion(q));
+    }
+  },
+  head(pos: [number, number, number]) {
+    tableRoot.updateMatrixWorld();
+    scriptInput.frame.headPos.copy(new THREE.Vector3(...pos).applyMatrix4(tableRoot.matrixWorld));
+    // The camera is the scripted head, so screenshots show what the player would see.
+    camera.position.copy(scriptInput.frame.headPos);
+    camera.lookAt(new THREE.Vector3(0, 0, -0.05).applyMatrix4(tableRoot.matrixWorld));
+    scriptInput.frame.headQuat.copy(camera.quaternion);
+  },
+  haptics: () => scriptInput.haptics,
+  /** Table-space center of grid cell i, or the decklet center. */
+  cellPos(id: string, i = -1) {
+    const d = state.decklets[id];
+    const c = i >= 0 ? deckletCells(d)[i] : { x: 0, y: 0 };
+    return new THREE.Vector3(c.x, c.y, Math.max(i, 0) * GRID_DZ).applyMatrix4(deckletMatrix(d)).toArray();
+  },
+};
+
+if (TEST) {
+  (window as unknown as { __deckard: { head(p: number[]): void } }).__deckard.head([0, 0.45, 0.45]);
+} else if (!restore()) {
+  if (params.has('offline')) loadFixture();
+  else void loadDeck(deckText.value);
+}
