@@ -21,7 +21,7 @@ try and to hack on. Single player for now; peer-to-peer multiplayer is planned.
 - Hold both grips and both triggers for 1.5 s to move the table to your hands.
 - The menu button (X/Y or A/B) opens a menu above that hand; point at it with the other hand and
   pull the trigger. It has card and preview size, deck loading, clear table, debug view, sound,
-  card sharpness (mip bias), VR resolution and exit.
+  card sharpness (mip bias), foveation, VR resolution and exit.
 
 **Desktop.** The mouse is one hand: left click = trigger, right click = grip, Q = switch hands
 (the other one stays where it is and keeps holding), wheel = lift the hand, M = the same menu
@@ -41,3 +41,5 @@ over `localhost` (for example with an `ssh -R` tunnel) or HTTPS; WebXR needs a s
 
 Card data and images © Wizards of the Coast, via [Scryfall](https://scryfall.com). Not affiliated
 with or endorsed by either. Code is public domain (Unlicense).
+
+Table, playmat and floor textures are CC0 from Poly Haven; see `public/textures/LICENSE.md`.

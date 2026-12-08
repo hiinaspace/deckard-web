@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Textures } from './cards';
+import { velvetMaterial, woodMaterial } from './surfaces';
 import { CARD_H, CARD_SCALE, CARD_T, CARD_W, GRID_DZ, MAT, TABLE } from './dims';
 import { HANDS, type HandName } from './input';
 import { deckletCells, deckletExtents, deckletMatrix, TAP_Q, type HandRt, type Interaction } from './interaction';
@@ -54,9 +55,10 @@ export class TableView {
   private hilites: Record<HandName, THREE.Mesh>;
 
   constructor(private tex: Textures) {
-    const top = new THREE.Mesh(new THREE.BoxGeometry(TABLE.w, 0.03, TABLE.d), new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.55 }));
+    const aniso = tex.maxAnisotropy;
+    const top = new THREE.Mesh(new THREE.BoxGeometry(TABLE.w, 0.03, TABLE.d), woodMaterial(TABLE.w, TABLE.d, aniso));
     top.position.y = -0.015;
-    const mat = new THREE.Mesh(new THREE.PlaneGeometry(MAT.w, MAT.d), new THREE.MeshStandardMaterial({ color: 0x24583f, roughness: 0.95 }));
+    const mat = new THREE.Mesh(new THREE.PlaneGeometry(MAT.w, MAT.d), velvetMaterial(MAT.w, MAT.d, aniso));
     mat.rotation.x = -Math.PI / 2;
     mat.position.y = 0.0002;
     this.root.add(top, mat);
@@ -140,7 +142,7 @@ export class TableView {
     const cardMeshes: THREE.Object3D[] = [];
     const def = (id: string) => state.defs[state.cards[id]?.def];
     const front = (id: string) => this.tex.material(this.tex.face(def(id), state.cards[id]?.face ?? 0));
-    const back = this.tex.material(this.tex.back);
+    const back = (id: string) => this.tex.material(this.tex.backFor(def(id)));
     const quad = (m: THREE.Material, z: number, flip: boolean) => {
       const q = new THREE.Mesh(geo().face, m);
       q.position.z = z;
@@ -151,7 +153,7 @@ export class TableView {
     if (d.layout.kind === 'grid') {
       d.cards.forEach(id => {
         const g = new THREE.Group();
-        g.add(quad(d.faceUp ? front(id) : back, 0.00005, false), quad(d.faceUp ? back : front(id), -0.00005, true));
+        g.add(quad(d.faceUp ? front(id) : back(id), 0.00005, false), quad(d.faceUp ? back(id) : front(id), -0.00005, true));
         group.add(g);
         cardMeshes.push(g);
       });
@@ -164,8 +166,8 @@ export class TableView {
       }
       const topId = d.cards[0];
       const botId = d.cards[n - 1];
-      group.add(quad(d.faceUp ? front(topId) : back, thick + 0.00005, false));
-      group.add(quad(d.faceUp ? back : front(botId), -0.00005, true));
+      group.add(quad(d.faceUp ? front(topId) : back(topId), thick + 0.00005, false));
+      group.add(quad(d.faceUp ? back(botId) : front(botId), -0.00005, true));
     }
     return { group, rev: d.rev, kind: `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`, n, scale: CARD_SCALE, cardMeshes };
   }

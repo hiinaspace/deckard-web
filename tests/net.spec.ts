@@ -37,6 +37,8 @@ test('real card art, held in hand and previewed (look at shots/net-*.png)', asyn
   await expect.poll(() => page.locator('#status').textContent(), { timeout: 60_000 }).toMatch(/Card images ready/);
   await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
   const lib = await page.evaluate(() => (window as any).__deckard.summary().decklets[0].pos) as V3;
+  await d('frames', 30);
+  await page.screenshot({ path: 'shots/net-3-backs.png' }); // the library shows the Magic card back
   await d('hand', 'right', { tip: [lib[0], 0.01, lib[2]] as V3 }); await d('frames', 30);
   await d('hand', 'right', { trigger: true }); await d('frames', 4);
   // Hold the card up at reading distance, then keep still so the preview shows.

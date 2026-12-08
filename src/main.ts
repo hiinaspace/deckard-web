@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { floorMaterial } from './surfaces';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { cardBias, fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
 import { MAT, setCardScale } from './dims';
@@ -44,7 +45,10 @@ scene.add(new THREE.HemisphereLight(0xfff4e0, 0x303040, 0.35));
 const sun = new THREE.DirectionalLight(0xfff1dc, 1.3);
 sun.position.set(0.4, 2.2, 1.2);
 scene.add(sun);
-const floor = new THREE.GridHelper(8, 32, 0x444a55, 0x30343c);
+// A plank floor that fades into the background, so the room has no hard edge.
+scene.fog = new THREE.Fog(0x1d2026, 2.5, 7);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), floorMaterial(10, renderer.capabilities.getMaxAnisotropy()));
+floor.rotation.x = -Math.PI / 2;
 scene.add(floor);
 
 const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.02, 50);
@@ -88,7 +92,7 @@ debug.enabled = params.has('debug');
 
 // Per-browser settings that aren't sizes.
 const SETTINGS_KEY = 'deckard-web:settings:v1';
-const settings: { sound: boolean; vrScale: number; texBias: number } = { sound: true, vrScale: 1, texBias: TUNE.texBias, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
+const settings: { sound: boolean; vrScale: number; texBias: number; foveation: number } = { sound: true, vrScale: 1, texBias: TUNE.texBias, foveation: 0, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
 cardBias.value = settings.texBias;
 const saveSettings = () => { if (!TEST) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); sound.enabled = settings.sound; };
 
@@ -140,6 +144,17 @@ const menu = new WristMenu([
       const steps = [-1, -1.5, -2, 0, -0.5];
       settings.texBias = steps[(steps.indexOf(settings.texBias) + 1) % steps.length];
       cardBias.value = settings.texBias;
+      saveSettings(); menu.refresh();
+    },
+  },
+  {
+    // Fixed foveation (lower resolution toward the lens edges); applies live if the browser has it.
+    label: () => `Foveation ${['off', 'low', 'high'][[0, 0.5, 1].indexOf(settings.foveation)] ?? settings.foveation}`,
+    act: () => {
+      const steps = [0, 0.5, 1];
+      settings.foveation = steps[(steps.indexOf(settings.foveation) + 1) % steps.length];
+      renderer.xr.setFoveation(settings.foveation);
+      logEvent(`foveation ${settings.foveation} (reported ${renderer.xr.getFoveation() ?? 'n/a'})`);
       saveSettings(); menu.refresh();
     },
   },
@@ -295,9 +310,11 @@ async function setupVR() {
     sessionScale = settings.vrScale;
     renderer.xr.setFramebufferScaleFactor(sessionScale);
     await renderer.xr.setSession(session);
+    // three.js defaults fixed foveation to the maximum, which blurs cards held off-centre.
+    renderer.xr.setFoveation(settings.foveation);
     const native = XRWebGLLayer.getNativeFramebufferScaleFactor?.(session);
     const vp = renderer.xr.getCamera().cameras[0]?.viewport;
-    logEvent(`xr scale ${sessionScale}× (native ${native?.toFixed(2) ?? '?'})${vp ? ` eye ${vp.z}x${vp.w}` : ''}`);
+    logEvent(`xr scale ${sessionScale}× foveation ${renderer.xr.getFoveation() ?? 'n/a'} (native ${native?.toFixed(2) ?? '?'})${vp ? ` eye ${vp.z}x${vp.w}` : ''}`);
     session.addEventListener('end', () => { ix.reset(); logEvent('xr session end'); });
     // On the Steam Frame, taking the headset off and on can leave a blank world with no way back
     // to the page. Log visibility so we can see what the runtime does.
@@ -437,7 +454,12 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     const q = new THREE.Quaternion(...d.quat);
     const h = ix.hands[name];
     const fwd = (q: THREE.Quaternion) => new THREE.Vector3(0, 0, -1).applyQuaternion(q).toArray().map(v => Math.round(v * 100) / 100);
-    return { normal: new THREE.Vector3(0, 0, 1).applyQuaternion(q).toArray(), up: new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray(), gripFwd: fwd(h.gripQ), aimFwd: fwd(h.aimQ), upright: !!ix.hands[name].held?.upright };
+    return { front: new THREE.Vector3(0, 0, d.faceUp ? 1 : -1).applyQuaternion(q).toArray(), faceUp: d.faceUp, normal: new THREE.Vector3(0, 0, 1).applyQuaternion(q).toArray(), up: new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray(), gripFwd: fwd(h.gripQ), aimFwd: fwd(h.aimQ), upright: !!ix.hands[name].held?.upright };
+  },
+  /** A decklet's local axes in table space. */
+  axes(id: string) {
+    const q = new THREE.Quaternion(...state.decklets[id].quat);
+    return { x: new THREE.Vector3(1, 0, 0).applyQuaternion(q).toArray(), y: new THREE.Vector3(0, 1, 0).applyQuaternion(q).toArray(), z: new THREE.Vector3(0, 0, 1).applyQuaternion(q).toArray() };
   },
   /** Table-space center of grid cell i, or the decklet center. */
   cellPos(id: string, i = -1) {

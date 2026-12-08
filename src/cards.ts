@@ -25,13 +25,19 @@ interface ScryCard {
   id: string; name: string; layout: string; set: string; collector_number: string;
   image_uris?: Record<string, string>;
   card_faces?: { name: string; image_uris?: Record<string, string> }[];
+  card_back_id?: string;
 }
+
+/** Scryfall's standard Magic card back; every non-special card uses it. */
+export const MTG_BACK_ID = '0aeebaf5-8c7d-4636-9e82-8c27447861f7';
+const backUrl = (id: string) => `https://backs.scryfall.io/large/${id[0]}/${id[1]}/${id}.jpg`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function defFromScryfall(c: ScryCard): CardDef {
   const faces = c.card_faces?.every(f => f.image_uris)
     ? c.card_faces.map(f => ({ name: f.name, img: f.image_uris!.large, imgLarge: f.image_uris!.png }))
     : [{ name: c.name, img: c.image_uris?.large, imgLarge: c.image_uris?.png }];
-  return { key: c.id, name: c.name, layout: c.layout, faces };
+  return { key: c.id, name: c.name, layout: c.layout, faces, back: backUrl(c.card_back_id ?? MTG_BACK_ID) };
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -48,6 +54,7 @@ function trim(c: ScryCard): ScryCard {
   return {
     id: c.id, name: c.name, layout: c.layout, set: c.set, collector_number: c.collector_number, image_uris: uris(c.image_uris),
     card_faces: c.card_faces?.map(f => ({ name: f.name, image_uris: uris(f.image_uris) })),
+    card_back_id: c.card_back_id,
   };
 }
 
@@ -201,6 +208,8 @@ export class Textures {
     this.back = this.prep(new THREE.CanvasTexture(backCanvas()));
   }
 
+  get maxAnisotropy() { return this.renderer.capabilities.getMaxAnisotropy(); }
+
   private prep(t: THREE.Texture) {
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
@@ -218,28 +227,50 @@ export class Textures {
     const canvas = faceCanvas(f.name, def.faces.length > 1 ? `${def.layout} · face ${face + 1}/${def.faces.length}` : def.layout, SIZES[size]);
     t = this.prep(new THREE.CanvasTexture(canvas));
     this.cache.set(key, t);
-    if (url && this.network) {
-      const tex = t;
-      this.loads.started++;
-      fetchImage(url)
-        .then(({ img, cached }) => {
-          // Draw into the placeholder canvas: same texture size and orientation, just new pixels.
-          const g = canvas.getContext('2d')!;
-          g.setTransform(1, 0, 0, 1, 0, 0); // the placeholder drawing left a scale on this context
-          g.drawImage(img, 0, 0, canvas.width, canvas.height);
-          img.close();
-          tex.needsUpdate = true;
-          if (cached) this.loads.cached++;
-        })
-        .catch(e => { this.loads.failed++; console.warn('card image', url, e); })
-        .finally(() => { this.loads.done++; if (this.loads.done === this.loads.started) this.onLoadsSettled(); });
-    }
+    if (url && this.network) this.loadInto(canvas, t, url);
     return t;
+  }
+
+  /**
+   * The back for a card: its Scryfall back (the standard Magic back for cards resolved from
+   * Scryfall, including tables saved before backs were recorded), else the Deckard back.
+   */
+  backFor(def: CardDef | undefined): THREE.Texture {
+    const url = def?.back ?? (def && UUID.test(def.key) ? backUrl(MTG_BACK_ID) : undefined);
+    if (!url || !this.network) return this.back;
+    const key = `back|${url}`;
+    let t = this.cache.get(key);
+    if (t) return t;
+    const [w, h] = SIZES.N;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    canvas.getContext('2d')!.drawImage(backCanvas(), 0, 0, w, h);
+    t = this.prep(new THREE.CanvasTexture(canvas));
+    this.cache.set(key, t);
+    this.loadInto(canvas, t, url);
+    return t;
+  }
+
+  /** Fetch an image (through the Cache API) and draw it over a placeholder texture's canvas. */
+  private loadInto(canvas: HTMLCanvasElement, tex: THREE.Texture, url: string) {
+    this.loads.started++;
+    fetchImage(url)
+      .then(({ img, cached }) => {
+        // Same texture size and orientation, just new pixels.
+        const g = canvas.getContext('2d')!;
+        g.setTransform(1, 0, 0, 1, 0, 0); // the placeholder drawing may have left a scale on this context
+        g.drawImage(img, 0, 0, canvas.width, canvas.height);
+        img.close();
+        tex.needsUpdate = true;
+        if (cached) this.loads.cached++;
+      })
+      .catch(e => { this.loads.failed++; console.warn('card image', url, e); })
+      .finally(() => { this.loads.done++; if (this.loads.done === this.loads.started) this.onLoadsSettled(); });
   }
 
   /** Start fetching every face of these cards, so drawn cards show their art at once. */
   preload(defs: CardDef[]) {
-    for (const d of defs) d.faces.forEach((_, i) => this.face(d, i));
+    for (const d of defs) { d.faces.forEach((_, i) => this.face(d, i)); this.backFor(d); }
   }
 
   /** Unlit and not tone-mapped, for the preview: the card's own colours at full brightness. */

@@ -16,7 +16,8 @@ export const TUNE = {
   collapseM: 0.14, // fingertips; two controllers can't get much closer than ~10 cm
   /** Pinch (Udon): tilt toward the viewer on lifting off, upright latch window, rotation filter per 90 Hz frame. */
   liftTiltDeg: 40,
-  liftTiltM: 0.04,
+  /** Height above the surface over which a pinched card eases from flat to the full tilt. */
+  liftTiltRangeM: 0.08,
   uprightEnterDeg: 20,
   uprightExitDeg: 30,
   pinchRotFilter: 0.3,

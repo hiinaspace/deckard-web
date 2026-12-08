@@ -6,7 +6,7 @@ import * as THREE from 'three';
 // interaction layer, then committed with a `place` or `setLayout` op on release.
 
 export interface FaceDef { name: string; img?: string; imgLarge?: string }
-export interface CardDef { key: string; name: string; layout: string; faces: FaceDef[] }
+export interface CardDef { key: string; name: string; layout: string; faces: FaceDef[]; /** Back image URL (Scryfall); none = the Deckard back. */ back?: string }
 export interface CardInst { id: string; def: string; face: number }
 export type Layout = { kind: 'stack' } | { kind: 'grid'; w: number; h: number };
 
@@ -103,8 +103,8 @@ export function apply(s: TableState, op: Op): Result {
       if (!src || !src.cards.length) return { ok: false, why: 'no source' };
       const [card] = src.cards.splice(index(src, op.at, false), 1);
       const id = nextId(s, 'd');
-      // A drawn card is held facing its holder, so it shows its front on +Z.
-      s.decklets[id] = { id, cards: [card], faceUp: true, tapped: false, layout: { kind: 'stack' }, pos: [...src.pos], quat: [...src.quat], tabled: false, rev: 0 };
+      // A drawn card keeps the source's facing: from a face-down deck it comes off face-down.
+      s.decklets[id] = { id, cards: [card], faceUp: src.faceUp, tapped: false, layout: { kind: 'stack' }, pos: [...src.pos], quat: [...src.quat], tabled: false, rev: 0 };
       if (!src.cards.length) delete s.decklets[src.id];
       else {
         src.rev++;

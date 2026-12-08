@@ -48,10 +48,12 @@ interface Held {
   tq: THREE.Quaternion;
   cq: THREE.Quaternion | null;
   lifted: boolean;
+  /** Pinch off a surface (a deck, a spread, the table): the tilt eases in with height above it. */
+  lift: { flat: THREE.Quaternion; n: THREE.Vector3; tip0: THREE.Vector3 } | null;
 }
 
 function newHeld(d: string, mode: 'pinch' | 'grip', offset: THREE.Matrix4, pending: boolean, now: number, tip: THREE.Vector3): Held {
-  return { d, mode, offset, pending, downAt: now, downTip: tip.clone(), tween: null, upright: false, local: null, tq: new THREE.Quaternion(), cq: null, lifted: false };
+  return { d, mode, offset, pending, downAt: now, downTip: tip.clone(), tween: null, upright: false, local: null, tq: new THREE.Quaternion(), cq: null, lifted: false, lift: null };
 }
 
 export interface HandRt {
@@ -84,7 +86,7 @@ export interface HandRt {
   previewSince: number;
 }
 
-interface Session { d: string; first: HandName; grid: boolean; committed: boolean; sep0: number; firstOffset: THREE.Matrix4; ticks: number; maxSep: number; /** Told the player a face-down deck won't spread. */ refused?: boolean }
+interface Session { d: string; first: HandName; grid: boolean; committed: boolean; sep0: number; firstOffset: THREE.Matrix4; ticks: number; maxSep: number; /** The spread's plane: the deck's orientation when the spread began (Udon keeps it). */ q0?: THREE.Quaternion; /** Told the player a face-down deck won't spread. */ refused?: boolean }
 
 export function poseOf(d: Decklet): Pose {
   return { p: new THREE.Vector3(...d.pos), q: new THREE.Quaternion(...d.quat) };
@@ -361,15 +363,14 @@ export class Interaction {
       const z = at === 'bottom' ? 0 : e.thick;
       start = { p: new THREE.Vector3(0, 0, z).applyMatrix4(m), q: new THREE.Quaternion(...src.quat) };
     }
-    // As in the Udon build, a drawn card comes off with its front pointing out of the face it was
-    // drawn from, toward the drawer: drawing from a face-down library shows you the card.
-    if (at === 'bottom') start.q.multiply(FLIP_Y);
+    // The card leaves looking as it did in the deck (a face-down library gives a face-down card);
+    // the lift tilt then turns its front toward the drawer.
     const r = this.dispatch({ t: 'draw', from: src.id, at });
     if (!r.ok || !r.created) return;
     const d = this.state.decklets[r.created];
     writePose(d, start.p, start.q);
     h.held = newHeld(d.id, 'pinch', new THREE.Matrix4(), false, now, h.tip);
-    this.attachPinch(h, d);
+    this.attachPinch(h, d, true);
     this.haptic(h.name, 0.35, 20);
     this.onEvent('draw');
   }
@@ -386,19 +387,22 @@ export class Interaction {
     const held = h.held!;
     held.pending = false;
     if (d.tapped && held.mode === 'pinch') this.dispatch({ t: 'tap', d: d.id });
+    const fromTable = d.tabled;
     d.tabled = false;
-    if (held.mode === 'pinch') this.attachPinch(h, d);
+    if (held.mode === 'pinch') this.attachPinch(h, d, fromTable);
     void now;
   }
 
   /** Hang the decklet off the fingertip cursor where it is now (no jump). */
-  private attachPinch(h: HandRt, d: Decklet) {
+  private attachPinch(h: HandRt, d: Decklet, fromSurface = false) {
     const held = h.held!;
     held.tq.identity();
     held.cq = h.aimQ.clone();
     held.lifted = false;
     held.upright = false;
     held.local = this.localToCursor(h.tip, held.cq, poseOf(d));
+    const flat = new THREE.Quaternion(...d.quat);
+    held.lift = fromSurface ? { flat, n: Z.clone().applyQuaternion(flat), tip0: h.tip.clone() } : null;
   }
 
   private localToCursor(p: THREE.Vector3, q: THREE.Quaternion, pose: Pose): Pose {
@@ -514,16 +518,24 @@ export class Interaction {
     const toHead = this.headP.clone().sub(p).normalize();
     const front = (r: THREE.Quaternion) => Z.clone().multiplyScalar(d.faceUp ? 1 : -1).applyQuaternion(r);
     if (!held.lifted) {
-      if (h.touching && h.tip.distanceTo(held.downTip) < TUNE.liftTiltM) return;
-      held.lifted = true;
-      // Tilt 40° about the axis that turns the card toward the head, whichever way shows more front.
-      let axis = new THREE.Vector3().crossVectors(Z.clone().applyQuaternion(q), toHead);
+      // Udon's tilt-on-lift: 40° about the axis that turns the front toward the head, whichever
+      // way shows more of it (a face-down card shows its back to the far side). Off a surface the
+      // tilt eases in with height above it, so the card peels up rather than flipping.
+      const flat = held.lift?.flat ?? q.clone();
+      let axis = new THREE.Vector3().crossVectors(Z.clone().applyQuaternion(flat), toHead);
       if (axis.lengthSq() < 1e-6) axis = X.clone().applyQuaternion(this.headQ);
       axis.normalize();
       const rad = THREE.MathUtils.degToRad(TUNE.liftTiltDeg);
-      const pos = new THREE.Quaternion().setFromAxisAngle(axis, rad).multiply(q);
-      const neg = new THREE.Quaternion().setFromAxisAngle(axis, -rad).multiply(q);
-      this.setPinchTarget(h, front(pos).dot(toHead) >= front(neg).dot(toHead) ? pos : neg);
+      const pos = new THREE.Quaternion().setFromAxisAngle(axis, rad).multiply(flat);
+      const neg = new THREE.Quaternion().setFromAxisAngle(axis, -rad).multiply(flat);
+      const tilted = front(pos).dot(toHead) >= front(neg).dot(toHead) ? pos : neg;
+      let k = 1;
+      if (held.lift) {
+        const rise = Math.abs(h.tip.clone().sub(held.lift.tip0).dot(held.lift.n));
+        k = THREE.MathUtils.smoothstep(rise / TUNE.liftTiltRangeM, 0, 1);
+      }
+      this.setPinchTarget(h, flat.clone().slerp(tilted, k));
+      if (k >= 1) { held.lifted = true; held.lift = null; }
       return;
     }
     const ang = THREE.MathUtils.radToDeg(front(q).angleTo(toHead));
@@ -614,6 +626,7 @@ export class Interaction {
   /** Back to a stack in the first hand's grip, keeping that hand's original hold. */
   private toStack(s: Session, d: Decklet) {
     s.grid = false;
+    s.q0 = undefined;
     d.layout = { kind: 'stack' };
     d.rev++;
     const p = new THREE.Vector3(); const q = new THREE.Quaternion();
@@ -673,15 +686,15 @@ export class Interaction {
       writePose(d, p, q);
       return;
     }
-    // Spread: a vertical rectangle between the hands, facing the viewer.
+    // Spread: a rectangle between the hands in the deck's own plane, as it was held when the
+    // spread began (Udon projects the cursors into the decklet's frame and keeps its rotation).
+    s.q0 ??= new THREE.Quaternion(...d.quat);
+    const q = s.q0;
     const mid = L.clone().add(R).multiplyScalar(0.5);
-    const n = this.headP.clone().sub(mid); n.y = 0;
-    if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
-    n.normalize();
-    const x = new THREE.Vector3().crossVectors(Y, n).normalize();
-    const width = Math.abs(R.clone().sub(L).dot(x));
-    const height = Math.abs(R.y - L.y);
-    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, Y, n));
+    const x = X.clone().applyQuaternion(q), y = Y.clone().applyQuaternion(q);
+    const span = R.clone().sub(L);
+    const width = Math.abs(span.dot(x));
+    const height = Math.abs(span.dot(y));
     if (d.layout.kind !== 'grid') d.rev++;
     d.layout = { kind: 'grid', w: width + CARD_W * 0.5, h: height + CARD_H };
     d.tapped = false;

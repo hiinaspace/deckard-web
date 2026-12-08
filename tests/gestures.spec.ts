@@ -32,14 +32,15 @@ test('draw from the library, place on the table, quick-click taps it', async ({ 
   s = await t.frames(4);
   expect(lib(s).n).toBe(31);
   expect(held(s, 'right')?.n).toBe(1);
-  expect(held(s, 'right')?.faceUp).toBe(true);
+  // The library is face-down, so the card comes off face-down and is set down that way.
+  expect(held(s, 'right')?.faceUp).toBe(false);
   await t.hand('right', { tip: [0, 0.01, 0.12] });
   await t.frames(50);
   await t.hand('right', { trigger: false });
   s = await t.frames(3);
   const card = s.decklets.find(d => d.n === 1)!;
   expect(card.tabled).toBe(true);
-  expect(card.faceUp).toBe(true);
+  expect(card.faceUp).toBe(false);
   expect(Math.abs(card.pos[0])).toBeLessThan(0.01);
   // Quick click on it taps; a second click untaps.
   await t.hand('right', { trigger: true });
@@ -66,7 +67,7 @@ test('release a drawn card over another stack merges it on top', async ({ page }
   expect(s.decklets.length).toBe(2);
 });
 
-test('turning the card face-down before setting it down places it face-down', async ({ page }) => {
+test('turning a drawn (face-down) card over before setting it down places it face-up', async ({ page }) => {
   const t = await boot(page);
   await t.hand('right', { tip: LIB, trigger: false });
   await t.frames(40);
@@ -82,7 +83,7 @@ test('turning the card face-down before setting it down places it face-down', as
   const s = await t.frames(3);
   const card = s.decklets.find(d => d.n === 1)!;
   expect(card.tabled).toBe(true);
-  expect(card.faceUp).toBe(false);
+  expect(card.faceUp).toBe(true);
 });
 
 test('two-hand pull-apart spreads the pile; the free hand plucks a chosen card', async ({ page }) => {
@@ -286,9 +287,11 @@ test('a spread held in one hand: the other grips near it (not on a card) and col
   let s = await t.frames(20);
   expect(pile(s).layout).toBe('grid');
   expect(s.session).toBeNull();
-  // Below the spread's bottom edge, 5 cm clear of any card.
+  // Past the spread's bottom edge (in its own plane), 5 cm clear of any card.
   const c = await t.cellPos(pile(s).id, 0);
-  await t.hand('left', { tip: [c[0], c[1] - 0.088 / 2 - 0.05, c[2]] });
+  const ax = await page.evaluate(id => (window as any).__deckard.axes(id), pile(s).id) as { y: V3 };
+  const k = 0.088 / 2 + 0.05;
+  await t.hand('left', { tip: [c[0] - ax.y[0] * k, c[1] - ax.y[1] * k, c[2] - ax.y[2] * k] });
   s = await t.frames(30);
   expect(s.hands.left.hover?.d).toBe(pile(s).id);
   await t.hand('left', { grip: true }); s = await t.frames(3);
@@ -302,15 +305,16 @@ test('a spread held in one hand: the other grips near it (not on a card) and col
 test('a drawn card is held from the pointing frame: upright and facing the player', async ({ page }) => {
   const t = await boot(page);
   // Grip -Z runs up the handle, as OpenXR defines it on Index-style controllers.
-  await t.hand('right', { tip: [0.225, 0.01, 0.04], gripPitch: 90 });
+  // From the face-up pile: a drawn card keeps its source's facing (Udon spawns it at the stack's rotation).
+  await t.hand('right', { tip: [PILE[0], 0.03, PILE[2]], gripPitch: 90 });
   await t.frames(40);
   await t.hand('right', { trigger: true, gripPitch: 90 }); await t.frames(4);
-  await t.hand('right', { tip: [0.1, 0.25, 0.25], gripPitch: 90 });
+  await t.hand('right', { tip: [-0.1, 0.25, 0.25], gripPitch: 90 });
   await t.frames(60);
-  // Card normal (local +Z) should point back toward the head, card up (local +Y) roughly up.
+  // The card's front should point back toward the head, card up (local +Y) roughly up.
   const r = await page.evaluate(() => (window as any).__deckard.heldAxes('right'));
-  expect(r.normal[2]).toBeGreaterThan(0.5);
-  expect(r.normal[1]).toBeGreaterThan(0.2); // tipped up toward the eyes, not face-down
+  expect(r.front[2]).toBeGreaterThan(0.5);
+  expect(r.front[1]).toBeGreaterThan(0.2); // tipped up toward the eyes, not face-down
   expect(r.up[1]).toBeGreaterThan(0.5);
 });
 
@@ -351,19 +355,25 @@ test('a deck held in one hand and turned over becomes face-up', async ({ page })
   expect(ev.some(e => e.startsWith('turned over'))).toBe(true);
 });
 
-test('a drawn card tilts about 40° toward you as it lifts, rather than snapping to face you', async ({ page }) => {
+test('a drawn card peels up: flat on the deck, tilting toward you with height, about 40° at full lift', async ({ page }) => {
   const t = await boot(page);
+  const ax = () => page.evaluate(() => (window as any).__deckard.heldAxes('right'));
+  const tiltOf = (r: { front: V3 }) => Math.acos(Math.min(1, Math.abs(r.front[1]))) * 180 / Math.PI;
   await t.hand('right', { tip: LIB }); await t.frames(40);
   await t.hand('right', { trigger: true }); await t.frames(5);
-  let r = await page.evaluate(() => (window as any).__deckard.heldAxes('right'));
-  expect(r.normal[1]).toBeGreaterThan(0.99); // still flat on the deck, front up
+  let r = await ax();
+  expect(r.faceUp).toBe(false); // off a face-down library: face-down
+  expect(r.front[1]).toBeLessThan(-0.99); // still flat on the deck, front down
   // Far side of the table: the head is ~65° from straight up, so a 40° tilt doesn't latch face-on.
   await t.hand('right', { tip: [LIB[0], 0.05, -0.4] }); await t.frames(60);
-  r = await page.evaluate(() => (window as any).__deckard.heldAxes('right'));
-  const tilt = Math.acos(Math.min(1, r.normal[1])) * 180 / Math.PI;
-  expect(tilt).toBeGreaterThan(30);
-  expect(tilt).toBeLessThan(50);
-  expect(r.normal[2]).toBeGreaterThan(0.4); // toward the player (+Z, where the head is)
+  const half = tiltOf(await ax());
+  expect(half).toBeGreaterThan(10);
+  expect(half).toBeLessThan(30);
+  await t.hand('right', { tip: [LIB[0], 0.12, -0.4] }); await t.frames(60);
+  r = await ax();
+  expect(tiltOf(r)).toBeGreaterThan(35);
+  expect(tiltOf(r)).toBeLessThan(45);
+  expect(r.front[2]).toBeGreaterThan(0.4); // the front turns toward the player (+Z, where the head is)
   expect(r.upright).toBe(false);
 });
 
@@ -390,4 +400,23 @@ test('two single cards merge into a fan, and each added card widens it', async (
   expect(fan().w).toBeGreaterThan(w2 * 1.3);
   const ops = s.ops.join(' ');
   expect(ops).toContain('setLayout');
+});
+
+test('a spread stays in the plane the deck was held in, not turned to face the camera', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: [-0.2, 0.01, 0.04] });
+  await t.hand('left', { tip: [-0.25, 0.01, 0.04] });
+  await t.frames(40);
+  await t.hand('right', { grip: true }); await t.frames(3);
+  await t.hand('left', { grip: true });
+  let s = await t.frames(3);
+  const id = pile(s).id;
+  const before = await page.evaluate(id => (window as any).__deckard.axes(id), id) as { z: V3 };
+  await t.hand('left', { tip: [-0.42, 0.15, 0.1] });
+  await t.hand('right', { tip: [-0.02, 0.15, 0.1] });
+  s = await t.frames(40);
+  expect(pile(s).layout).toBe('grid');
+  const after = await page.evaluate(id => (window as any).__deckard.axes(id), id) as { z: V3 };
+  const dot = before.z[0] * after.z[0] + before.z[1] * after.z[1] + before.z[2] * after.z[2];
+  expect(dot).toBeGreaterThan(0.95);
 });
