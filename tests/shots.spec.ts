@@ -37,4 +37,11 @@ test('scenes', async ({ page }) => {
   await hand('left', { tip: [-0.3, 0.2, 0.12] as V3 });
   await frames(30);
   await page.screenshot({ path: 'shots/5-debug.png' });
+  await d('debug', false);
+  await hand('left', { grip: false }); await hand('right', { grip: false }); await frames(5);
+  await hand('left', { tip: [-0.12, 0.12, 0.22] as V3, menu: true }); await frames(2);
+  await hand('left', { menu: false }); await frames(40);
+  const plus = await d('menuButton', 'Card +') as V3;
+  await hand('right', { tip: [plus[0], plus[1], plus[2] + 0.01] as V3 }); await frames(40);
+  await page.screenshot({ path: 'shots/6-menu.png' });
 });

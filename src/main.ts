@@ -10,6 +10,7 @@ import { emptyTable, type CardDef, type Op, type TableState } from './table';
 import { tipOffset, TUNE } from './tune';
 import { HandsView, TableView } from './view';
 import { DebugView, type LogEntry } from './debug';
+import { WristMenu } from './menu';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
@@ -80,8 +81,40 @@ const debug = new DebugView();
 tableRoot.add(debug.group);
 debug.enabled = params.has('debug');
 
+// Per-browser settings that aren't sizes.
+const SETTINGS_KEY = 'deckard-web:settings:v1';
+const settings: { sound: boolean } = { sound: true, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
+const saveSettings = () => { if (!TEST) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); };
+
+let clearArmed = -1;
+const clearIsArmed = () => clearArmed >= 0 && clock - clearArmed < 3000;
+const menu = new WristMenu([
+  { label: () => `Card − (${sizes.card.toFixed(2)}×)`, act: () => sizes.nudge('card', -0.1) },
+  { label: () => 'Card +', act: () => sizes.nudge('card', 0.1) },
+  { label: () => `Preview − (${sizes.preview.toFixed(2)}×)`, act: () => sizes.nudge('preview', -0.1) },
+  { label: () => 'Preview +', act: () => sizes.nudge('preview', 0.1) },
+  { label: () => 'Load decklist', act: () => void loadDeck(deckText.value) },
+  { label: () => 'Offline deck', act: () => loadFixture() },
+  {
+    label: () => (clearIsArmed() ? 'Press again to clear' : 'Clear table'),
+    act: () => {
+      if (clearIsArmed()) { clearArmed = -1; newTable(); status('Empty table.'); } else clearArmed = clock;
+      menu.refresh();
+    },
+  },
+  { label: () => `Debug: ${debug.enabled ? 'on' : 'off'}`, act: () => { debug.enabled = !debug.enabled; menu.refresh(); } },
+  { label: () => `Sound: ${settings.sound ? 'on' : 'off'}`, act: () => { settings.sound = !settings.sound; saveSettings(); menu.refresh(); } },
+  {
+    label: () => (renderer.xr.isPresenting ? 'Exit VR' : 'Close menu'),
+    act: () => { if (renderer.xr.isPresenting) void renderer.xr.getSession()?.end(); else menu.close(); },
+  },
+]);
+menu.hint = 'Move the table: hold both grips and triggers 1.5 s';
+tableRoot.add(menu.group);
+menu.onHaptic = (h, amp, ms) => backend().haptic(h, amp, ms);
+
 const statusEl = document.getElementById('status')!;
-const status = (s: string) => { statusEl.textContent = s; };
+const status = (s: string) => { statusEl.textContent = s; menu.status = s; };
 const opLog: Op[] = [];
 let saveTimer = 0;
 ix.onOp = (op, r) => {
@@ -92,6 +125,7 @@ ix.onOp = (op, r) => {
 const eventLog: LogEntry[] = [];
 function logEvent(msg: string) { eventLog.push({ t: clock, msg }); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); }
 ix.onEvent = logEvent;
+menu.onEvent = logEvent;
 
 function setState(s: TableState) {
   state = s;
@@ -155,6 +189,7 @@ const activeEl = document.getElementById('active')!;
 
 // Size settings (saved per browser): card scale on the table, and preview size.
 const SIZE_KEY = 'deckard-web:sizes:v1';
+let sizes!: { card: number; preview: number; nudge(which: 'card' | 'preview', by: number): void };
 const BASE_PREVIEW_H = TUNE.previewHeight;
 function applySizes(card: number, preview: number) {
   setCardScale(card);
@@ -173,13 +208,28 @@ function applySizes(card: number, preview: number) {
   const onInput = () => {
     applySizes(Number(cardIn.value), Number(prevIn.value));
     if (!TEST) localStorage.setItem(SIZE_KEY, JSON.stringify({ card: Number(cardIn.value), preview: Number(prevIn.value) }));
+    menu.refresh();
+  };
+  sizes = {
+    get card() { return Number(cardIn.value); },
+    get preview() { return Number(prevIn.value); },
+    nudge(which: 'card' | 'preview', by: number) {
+      const el = which === 'card' ? cardIn : prevIn;
+      const v = THREE.MathUtils.clamp(Math.round((Number(el.value) + by) * 20) / 20, Number(el.min), Number(el.max));
+      el.value = String(v);
+      onInput();
+    },
   };
   cardIn.addEventListener('input', onInput);
   prevIn.addEventListener('input', onInput);
   applySizes(Number(cardIn.value), Number(prevIn.value));
 }
 flatInput.onSwitch = h => { activeEl.textContent = h; };
-addEventListener('keydown', e => { if (e.key === 'g' || e.key === 'G') debug.enabled = !debug.enabled; });
+addEventListener('keydown', e => {
+  if (e.target instanceof HTMLTextAreaElement) return;
+  if (e.key === 'g' || e.key === 'G') { debug.enabled = !debug.enabled; menu.refresh(); }
+  if (e.key === 'm' || e.key === 'M') menu.toggleTable();
+});
 
 const vrButton = document.getElementById('vr') as HTMLButtonElement;
 async function setupVR() {
@@ -234,8 +284,9 @@ let last = performance.now();
 let clock = 0;
 function step(dt: number, frame?: XRFrame) {
   clock += dt * 1000;
-  const input = backend().read(frame);
+  const input = menu.step(backend().read(frame), ix, dt);
   ix.step(input, dt, clock);
+  if (clearArmed >= 0 && !clearIsArmed()) { clearArmed = -1; menu.refresh(); }
   maybeRecenter(clock);
   view.sync(state, ix);
   hands.update(state, ix, clock, renderer.xr.isPresenting);
@@ -303,7 +354,10 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   haptics: () => scriptInput.haptics,
   /** Live XR input sources and the hand state interaction sees (use over CDP while in VR). */
   xr: () => ({ fps: Math.round(fps), presenting: renderer.xr.isPresenting, sources: xrInput.probe(), hands: Object.fromEntries(HANDS.map(n => [n, { tracked: ix.hands[n].tracked, trig: ix.hands[n].trig, grip: ix.hands[n].grip, hover: ix.hands[n].hover, held: ix.hands[n].held?.d ?? null }])), events: eventLog.slice(-20).map(e => e.msg) }),
-  debug(on = true) { debug.enabled = on; },
+  debug(on = true) { debug.enabled = on; menu.refresh(); },
+  menu: () => ({ open: menu.open, by: menu.openedBy, settings: { ...settings }, sizes: { card: sizes.card, preview: sizes.preview } }),
+  menuButton: (prefix: string) => menu.buttonPos(prefix),
+  menuKey: () => menu.toggleTable(),
   /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */
   heldAxes(name: HandName) {
     const d = state.decklets[ix.hands[name].held?.d ?? ''];
