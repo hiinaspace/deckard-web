@@ -408,6 +408,14 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   sounds: () => [...sound.played],
   playSound: (k: SoundKind) => { sound.play(k, worldAt([0, 0, 0])); return (sound as unknown as { ctx: AudioContext | null }).ctx?.state ?? 'none'; },
   shownPos: (id: string) => view.shownPos(id),
+  spawnDeck: (defs: CardDef[], deck: string[], x: number, faceUp: boolean) => spawnDeck(defs, deck, x, faceUp, false),
+  /** RGB at fractional (u, v) of a card face's texture image (v down), for image-fit checks. */
+  facePixel(key: string, face: number, large: boolean, u: number, v: number) {
+    const def = state.defs[key];
+    const img = tex.face(def, face, large).image as HTMLCanvasElement;
+    const px = img.getContext('2d')!.getImageData(Math.floor(u * img.width), Math.floor(v * img.height), 1, 1).data;
+    return [px[0], px[1], px[2]];
+  },
   loadDecklist: (text?: string) => loadDeck(text ?? deckText.value),
   tune: TUNE,
   /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */

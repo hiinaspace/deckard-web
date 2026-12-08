@@ -39,3 +39,29 @@ test('every sound plays in a running audio context without errors', async ({ pag
   expect(states.at(-1)).toBe('running');
   expect(errors).toEqual([]);
 });
+
+test('a downloaded card image fills its texture exactly (no leftover canvas scale)', async ({ page }) => {
+  await page.goto('/?test');
+  await page.waitForFunction(() => '__deckard' in window);
+  const url = await page.evaluate(() => {
+    // Quadrants: red top-left, blue top-right, green bottom-right, white bottom-left.
+    const c = document.createElement('canvas'); c.width = 672; c.height = 936;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 672, 936);
+    g.fillStyle = '#f00'; g.fillRect(0, 0, 336, 468);
+    g.fillStyle = '#00f'; g.fillRect(336, 0, 336, 468);
+    g.fillStyle = '#0f0'; g.fillRect(336, 468, 336, 468);
+    return c.toDataURL('image/png');
+  });
+  const def = { key: 'q', name: 'Quad', layout: 'normal', faces: [{ name: 'Quad', img: url, imgLarge: url }] };
+  await page.evaluate(([def]) => (window as any).__deckard.spawnDeck([def], ['q'], 0, true), [def] as const);
+  const px = (large: boolean, u: number, v: number) => page.evaluate(([l, u, v]) => (window as any).__deckard.facePixel('q', 0, l, u, v), [large, u, v] as const);
+  await expect.poll(() => px(false, 0.25, 0.25)).toEqual([255, 0, 0]);
+  for (const large of [false, true]) {
+    await expect.poll(() => px(large, 0.25, 0.25)).toEqual([255, 0, 0]);
+    expect(await px(large, 0.75, 0.25)).toEqual([0, 0, 255]);
+    expect(await px(large, 0.75, 0.75)).toEqual([0, 255, 0]);
+    expect(await px(large, 0.98, 0.98)).toEqual([0, 255, 0]);
+    expect(await px(large, 0.25, 0.75)).toEqual([255, 255, 255]);
+  }
+});

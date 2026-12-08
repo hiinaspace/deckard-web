@@ -36,6 +36,8 @@ export class DebugView {
   private sepLine: THREE.Line;
   private lastDraw = -1e9;
   private panel: THREE.Mesh;
+  /** One label per decklet: id, count, which way up, layout, on the table or in the air, holder. */
+  private tags = new Map<string, { sprite: THREE.Sprite; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; text: string }>();
 
   constructor() {
     this.group.visible = false;
@@ -69,7 +71,41 @@ export class DebugView {
     this.panel.position.y = xr ? 0.32 : 0.13;
     for (const n of HANDS) this.updateHand(state, ix.hands[n], n);
     this.updateSep(ix);
-    if (now - this.lastDraw > 100) { this.lastDraw = now; this.draw(state, ix, now, log, extra); }
+    const redraw = now - this.lastDraw > 100;
+    this.updateTags(state, ix, redraw);
+    if (redraw) { this.lastDraw = now; this.draw(state, ix, now, log, extra); }
+  }
+
+  private updateTags(state: TableState, ix: Interaction, redraw: boolean) {
+    for (const [id, t] of this.tags) {
+      if (!state.decklets[id]) { this.group.remove(t.sprite); t.tex.dispose(); (t.sprite.material as THREE.Material).dispose(); this.tags.delete(id); }
+    }
+    for (const d of Object.values(state.decklets)) {
+      let t = this.tags.get(d.id);
+      if (!t) {
+        const c = document.createElement('canvas'); c.width = 512; c.height = 96;
+        const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+        const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, toneMapped: false }));
+        sprite.scale.set(0.16, 0.03, 1); sprite.renderOrder = 31;
+        this.group.add(sprite);
+        t = { sprite, ctx: c.getContext('2d')!, tex, text: '' };
+        this.tags.set(d.id, t);
+      }
+      // Float above the deck's centre (grids: above the middle of the spread).
+      t.sprite.position.set(d.pos[0], d.pos[1] + 0.05, d.pos[2]);
+      if (!redraw) continue;
+      const by = ix.heldBy(d.id);
+      const text = `${d.id} ×${d.cards.length} ${d.faceUp ? 'face-up' : 'face-DOWN'} ${d.layout.kind}${d.tapped ? ' tapped' : ''} ${d.tabled ? 'table' : 'air'}${by ? ` held:${by}` : ''}`;
+      if (text === t.text) continue;
+      t.text = text;
+      const g = t.ctx;
+      g.clearRect(0, 0, 512, 96);
+      g.fillStyle = '#0b0d12d0'; g.beginPath(); g.roundRect(0, 8, 512, 80, 16); g.fill();
+      g.font = '30px ui-monospace, monospace'; g.textBaseline = 'middle';
+      g.fillStyle = d.faceUp ? '#cfe8c0' : '#f0b0a0';
+      g.fillText(text, 14, 49, 484);
+      t.tex.needsUpdate = true;
+    }
   }
 
   private setAxes(seg: THREE.LineSegments, base: number, p: THREE.Vector3, q: THREE.Quaternion, len: number) {

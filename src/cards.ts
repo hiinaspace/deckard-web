@@ -221,7 +221,9 @@ export class Textures {
       fetchImage(url)
         .then(({ img, cached }) => {
           // Draw into the placeholder canvas: same texture size and orientation, just new pixels.
-          canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const g = canvas.getContext('2d')!;
+          g.setTransform(1, 0, 0, 1, 0, 0); // the placeholder drawing left a scale on this context
+          g.drawImage(img, 0, 0, canvas.width, canvas.height);
           img.close();
           tex.needsUpdate = true;
           if (cached) this.loads.cached++;

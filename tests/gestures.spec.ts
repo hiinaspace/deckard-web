@@ -309,3 +309,27 @@ test('a drawn card is held from the pointing frame: upright and facing the playe
   expect(r.normal[1]).toBeGreaterThan(0.2); // tipped up toward the eyes, not face-down
   expect(r.up[1]).toBeGreaterThan(0.5);
 });
+
+test('a face-down deck turned over in the hands spreads: what you see is what it is', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: [0.25, 0.01, 0.04] });
+  await t.hand('left', { tip: [0.2, 0.01, 0.04] });
+  await t.frames(40);
+  await t.hand('right', { grip: true });
+  await t.frames(3);
+  await t.hand('left', { grip: true });
+  await t.frames(3);
+  // Lift and roll both hands over, so the card faces on the bottom point up at the head.
+  await t.hand('right', { tip: [0.25, 0.2, 0.1], roll: 180 });
+  await t.hand('left', { tip: [0.2, 0.2, 0.1], roll: 180 });
+  await t.frames(30);
+  await t.hand('left', { tip: [0.0, 0.2, 0.1], roll: 180 });
+  await t.hand('right', { tip: [0.4, 0.2, 0.1], roll: 180 });
+  const s = await t.frames(50);
+  const ev = await page.evaluate(() => (window as any).__deckard.xr().events) as string[];
+  expect(ev.some(e => e.startsWith('turned over'))).toBe(true);
+  expect(ev).not.toContain('spread refused: deck is face-down');
+  const d = s.decklets.find(x => x.n === 32)!;
+  expect(d.faceUp).toBe(true);
+  expect(d.layout).toBe('grid');
+});

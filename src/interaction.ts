@@ -498,6 +498,23 @@ export class Interaction {
     this.haptic(h.name, 0.2, 15);
   }
 
+  /**
+   * A deck in the hands is whichever way up the player sees it: turned so its card faces point
+   * at the head, a face-down deck becomes face-up (and the reverse), as setting it down upside
+   * down already does. turnOver changes labels, not looks, so both hands re-latch to the new pose.
+   */
+  private matchSeenSide(s: Session, d: Decklet) {
+    const n = Z.clone().applyQuaternion(new THREE.Quaternion(...d.quat));
+    const toHead = this.headP.clone().sub(new THREE.Vector3(...d.pos)).normalize();
+    const facing = n.dot(toHead); // > 0: the top (+Z) side faces the head
+    const seesFaces = d.faceUp ? facing > -0.3 : facing < -0.3;
+    if (seesFaces === d.faceUp) return;
+    if (!this.dispatch({ t: 'turnOver', d: d.id }).ok) return;
+    for (const n of HANDS) { const h = this.hands[n]; if (h.held?.d === d.id) h.held.offset = this.latchOffset(h, d); }
+    s.firstOffset = this.hands[s.first].held!.offset.clone();
+    this.onEvent(`turned over ${d.id}: ${d.faceUp ? 'faces' : 'backs'} toward you`);
+  }
+
   /** Back to a stack in the first hand's grip, keeping that hand's original hold. */
   private toStack(s: Session, d: Decklet) {
     s.grid = false;
@@ -517,8 +534,9 @@ export class Interaction {
     const R = this.hands.right.tip;
     const sep = L.distanceTo(R);
     s.maxSep = Math.max(s.maxSep, sep);
-    const canGrid = d.faceUp && d.cards.length > 1;
     const pull = sep - s.sep0;
+    if (!s.grid && pull > TUNE.spreadStartM * 0.5) this.matchSeenSide(s, d);
+    const canGrid = d.faceUp && d.cards.length > 1;
     if (!s.grid && !canGrid && pull > TUNE.spreadCommitM && !s.refused && d.cards.length > 1) {
       // Deckard rule: a face-down deck doesn't spread (turn it face-up to search). Say so with a
       // double buzz instead of silently doing nothing.
