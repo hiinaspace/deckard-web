@@ -14,8 +14,12 @@ export const TUNE = {
   spreadCommitM: 0.12,
   /** A committed spread collapses back to a stack when the hands come this close. */
   collapseM: 0.14, // fingertips; two controllers can't get much closer than ~10 cm
-  tiltDeg: 30,
-  uprightDeg: 30,
+  /** Pinch (Udon): tilt toward the viewer on lifting off, upright latch window, rotation filter per 90 Hz frame. */
+  liftTiltDeg: 40,
+  liftTiltM: 0.04,
+  uprightEnterDeg: 20,
+  uprightExitDeg: 30,
+  pinchRotFilter: 0.3,
   tweenMs: 110,
   previewDelayMs: 250,
   previewMaxSpeed: 0.4,
@@ -25,7 +29,7 @@ export const TUNE = {
   /** Preview card height in meters (the "preview size" setting scales this). */
   previewHeight: 0.3,
   /** Mip LOD bias for card faces on the table (negative is sharper). */
-  texBias: -0.5,
+  texBias: -1,
   /** How fast a set-down decklet eases onto its resting pose (1/s). */
   settleRate: 22,
   shakeSpeed: 0.55,

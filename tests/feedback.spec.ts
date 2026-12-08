@@ -65,3 +65,13 @@ test('a downloaded card image fills its texture exactly (no leftover canvas scal
     expect(await px(large, 0.25, 0.75)).toEqual([255, 255, 255]);
   }
 });
+
+test('card shaders compile without console errors', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', m => { if ((m.type() === 'error' && !m.text().startsWith('Failed to load resource')) || /Shader Error|WebGLProgram/.test(m.text())) errors.push(m.text()); });
+  await page.goto('/?test&offline');
+  await page.waitForFunction(() => '__deckard' in window);
+  await page.evaluate(() => (window as any).__deckard.loadFixture());
+  await page.evaluate(() => (window as any).__deckard.frames(10));
+  expect(errors).toEqual([]);
+});

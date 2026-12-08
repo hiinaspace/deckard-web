@@ -72,8 +72,12 @@ test('turning the card face-down before setting it down places it face-down', as
   await t.frames(40);
   await t.hand('right', { trigger: true });
   await t.frames(30);
+  // Lift, roll the hand over (gradually, as a wrist does), then set it down.
+  await t.hand('right', { tip: [0, 0.15, 0.12] });
+  await t.frames(30);
+  for (const roll of [45, 90, 135, 180]) { await t.hand('right', { roll }); await t.frames(10); }
   await t.hand('right', { tip: [0, 0.01, 0.12], roll: 180 });
-  await t.frames(50);
+  await t.frames(40);
   await t.hand('right', { trigger: false });
   const s = await t.frames(3);
   const card = s.decklets.find(d => d.n === 1)!;
@@ -332,4 +336,58 @@ test('a face-down deck turned over in the hands spreads: what you see is what it
   const d = s.decklets.find(x => x.n === 32)!;
   expect(d.faceUp).toBe(true);
   expect(d.layout).toBe('grid');
+});
+
+test('a deck held in one hand and turned over becomes face-up', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: LIB });
+  await t.frames(40);
+  await t.hand('right', { grip: true }); await t.frames(3);
+  await t.hand('right', { tip: [0.2, 0.2, 0.1] }); await t.frames(20);
+  for (const roll of [45, 90, 135, 180]) { await t.hand('right', { roll }); await t.frames(10); }
+  const s = await t.frames(5);
+  expect(held(s, 'right')?.faceUp).toBe(true);
+  const ev = await page.evaluate(() => (window as any).__deckard.xr().events) as string[];
+  expect(ev.some(e => e.startsWith('turned over'))).toBe(true);
+});
+
+test('a drawn card tilts about 40° toward you as it lifts, rather than snapping to face you', async ({ page }) => {
+  const t = await boot(page);
+  await t.hand('right', { tip: LIB }); await t.frames(40);
+  await t.hand('right', { trigger: true }); await t.frames(5);
+  let r = await page.evaluate(() => (window as any).__deckard.heldAxes('right'));
+  expect(r.normal[1]).toBeGreaterThan(0.99); // still flat on the deck, front up
+  // Far side of the table: the head is ~65° from straight up, so a 40° tilt doesn't latch face-on.
+  await t.hand('right', { tip: [LIB[0], 0.05, -0.4] }); await t.frames(60);
+  r = await page.evaluate(() => (window as any).__deckard.heldAxes('right'));
+  const tilt = Math.acos(Math.min(1, r.normal[1])) * 180 / Math.PI;
+  expect(tilt).toBeGreaterThan(30);
+  expect(tilt).toBeLessThan(50);
+  expect(r.normal[2]).toBeGreaterThan(0.4); // toward the player (+Z, where the head is)
+  expect(r.upright).toBe(false);
+});
+
+test('two single cards merge into a fan, and each added card widens it', async ({ page }) => {
+  const t = await boot(page);
+  const A: V3 = [0, 0.01, 0.12];
+  const drawTo = async (to: V3) => {
+    await t.hand('right', { tip: LIB }); await t.frames(40);
+    await t.hand('right', { trigger: true }); await t.frames(4);
+    await t.hand('right', { tip: [to[0], 0.08, to[2]] }); await t.frames(30);
+    await t.hand('right', { tip: to }); await t.frames(20);
+    await t.hand('right', { trigger: false }); return t.frames(5);
+  };
+  const before = new Set((await t.frames(1)).decklets.map(d => d.id));
+  await drawTo(A);
+  let s = await drawTo(A);
+  const fan = () => s.decklets.find(d => !before.has(d.id)) as D & { w: number };
+  expect(s.decklets.length).toBe(before.size + 1);
+  expect(fan().layout).toBe('grid');
+  expect(fan().n).toBe(2);
+  const w2 = fan().w;
+  s = await drawTo([A[0] + 0.02, 0.01, A[2]]);
+  expect(fan().n).toBe(3);
+  expect(fan().w).toBeGreaterThan(w2 * 1.3);
+  const ops = s.ops.join(' ');
+  expect(ops).toContain('setLayout');
 });

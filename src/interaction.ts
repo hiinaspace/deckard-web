@@ -36,8 +36,22 @@ interface Held {
   downAt: number;
   downTip: THREE.Vector3;
   tween: { from: Pose; t0: number } | null;
-  /** Grip-relative orientation after the auto-upright latch. */
-  upright: THREE.Quaternion | null;
+  /** Pinch: auto-upright latched (Udon: enter within 20°, release past 30°). */
+  upright: boolean;
+  /**
+   * Pinch, as in the Udon build: the card hangs rigidly off a cursor at the fingertip. The
+   * cursor's rotation chases aimQ * tq (tq: hand-relative target, set by the lift tilt and the
+   * upright latch) through a slerp filter, so turns are smoothed and the card keeps the pose it
+   * was picked up in rather than snapping.
+   */
+  local: Pose | null;
+  tq: THREE.Quaternion;
+  cq: THREE.Quaternion | null;
+  lifted: boolean;
+}
+
+function newHeld(d: string, mode: 'pinch' | 'grip', offset: THREE.Matrix4, pending: boolean, now: number, tip: THREE.Vector3): Held {
+  return { d, mode, offset, pending, downAt: now, downTip: tip.clone(), tween: null, upright: false, local: null, tq: new THREE.Quaternion(), cq: null, lifted: false };
 }
 
 export interface HandRt {
@@ -169,7 +183,7 @@ export class Interaction {
     for (const name of HANDS) this.updateHover(this.hands[name]);
     for (const name of HANDS) this.releases(this.hands[name], now);
     for (const name of HANDS) this.presses(this.hands[name], now);
-    for (const name of HANDS) this.updateHeld(this.hands[name], now);
+    for (const name of HANDS) this.updateHeld(this.hands[name], now, dt);
     this.updateSession();
     for (const name of HANDS) this.updateShake(this.hands[name], dt, now);
     for (const name of HANDS) this.updatePreview(this.hands[name], now);
@@ -347,21 +361,22 @@ export class Interaction {
       const z = at === 'bottom' ? 0 : e.thick;
       start = { p: new THREE.Vector3(0, 0, z).applyMatrix4(m), q: new THREE.Quaternion(...src.quat) };
     }
-    // A drawn card is held front-toward-you; if its back was showing, start it flipped.
-    const showingBack = at === 'bottom' ? src.faceUp : !src.faceUp;
-    if (showingBack) start.q.multiply(FLIP_Y);
+    // As in the Udon build, a drawn card comes off with its front pointing out of the face it was
+    // drawn from, toward the drawer: drawing from a face-down library shows you the card.
+    if (at === 'bottom') start.q.multiply(FLIP_Y);
     const r = this.dispatch({ t: 'draw', from: src.id, at });
     if (!r.ok || !r.created) return;
     const d = this.state.decklets[r.created];
     writePose(d, start.p, start.q);
-    h.held = { d: d.id, mode: 'pinch', offset: new THREE.Matrix4(), pending: false, downAt: now, downTip: h.tip.clone(), tween: { from: start, t0: now }, upright: null };
+    h.held = newHeld(d.id, 'pinch', new THREE.Matrix4(), false, now, h.tip);
+    this.attachPinch(h, d);
     this.haptic(h.name, 0.35, 20);
     this.onEvent('draw');
   }
 
   private grab(h: HandRt, d: Decklet, mode: 'pinch' | 'grip', now: number) {
     const pending = mode === 'pinch' && d.tabled;
-    h.held = { d: d.id, mode, offset: this.latchOffset(h, d), pending, downAt: now, downTip: h.tip.clone(), tween: null, upright: null };
+    h.held = newHeld(d.id, mode, this.latchOffset(h, d), pending, now, h.tip);
     if (!pending) this.liftOff(h, d, now);
     this.haptic(h.name, 0.3, 20);
   }
@@ -372,7 +387,29 @@ export class Interaction {
     held.pending = false;
     if (d.tapped && held.mode === 'pinch') this.dispatch({ t: 'tap', d: d.id });
     d.tabled = false;
-    if (held.mode === 'pinch') held.tween = { from: poseOf(d), t0: now };
+    if (held.mode === 'pinch') this.attachPinch(h, d);
+    void now;
+  }
+
+  /** Hang the decklet off the fingertip cursor where it is now (no jump). */
+  private attachPinch(h: HandRt, d: Decklet) {
+    const held = h.held!;
+    held.tq.identity();
+    held.cq = h.aimQ.clone();
+    held.lifted = false;
+    held.upright = false;
+    held.local = this.localToCursor(h.tip, held.cq, poseOf(d));
+  }
+
+  private localToCursor(p: THREE.Vector3, q: THREE.Quaternion, pose: Pose): Pose {
+    const qi = q.clone().invert();
+    return { p: pose.p.clone().sub(p).applyQuaternion(qi), q: qi.multiply(pose.q) };
+  }
+
+  /** Point the card (in world/table space) at `desired`, by moving the hand-relative target. */
+  private setPinchTarget(h: HandRt, desired: THREE.Quaternion) {
+    const held = h.held!;
+    held.tq.copy(h.aimQ).invert().multiply(desired).multiply(held.local!.q.clone().invert());
   }
 
   private release(h: HandRt) {
@@ -385,7 +422,10 @@ export class Interaction {
     if (hv) {
       const tgt = this.state.decklets[hv.d];
       const at: Where = tgt.layout.kind === 'grid' && hv.cell >= 0 ? hv.cell : tgt.tabled ? 'top' : hv.face;
+      const singles = d.cards.length === 1 && d.layout.kind === 'stack' && tgt.cards.length === 1 && tgt.layout.kind === 'stack';
       if (this.dispatch({ t: 'merge', src: d.id, dst: tgt.id, at }).ok) {
+        const w = this.fanWidth(tgt, singles);
+        if (w !== null) this.dispatch({ t: 'setLayout', d: tgt.id, layout: { kind: 'grid', w, h: tgt.layout.kind === 'grid' ? tgt.layout.h : CARD_H } });
         this.haptic(h.name, 0.4, 25);
         this.onEvent(`merge ${typeof at === 'number' ? 'into spread' : at}`);
         return;
@@ -395,13 +435,27 @@ export class Interaction {
       const n = Z.clone().applyQuaternion(new THREE.Quaternion(...d.quat));
       if (n.y < -0.3) this.dispatch({ t: 'turnOver', d: d.id });
       const q = tabledQuat(new THREE.Quaternion(...d.quat));
-      const at = held.mode === 'pinch' ? h.tip : new THREE.Vector3(...d.pos);
+      const at = new THREE.Vector3(...d.pos);
       const y = this.placeHeight(d, at.x, at.z, q);
       this.dispatch({ t: 'place', d: d.id, pos: [at.x, y, at.z], quat: [q.x, q.y, q.z, q.w], tabled: true });
       this.haptic(h.name, 0.25, 20);
     } else {
       this.dispatch({ t: 'place', d: d.id, pos: [...d.pos], quat: [...d.quat], tabled: false });
     }
+  }
+
+  /**
+   * Udon's AutoExpandGridBoundsForAdd: two single cards make a one-row fan, and a card added to a
+   * one-row fan widens it (to ~0.8 card per card, up to 7) instead of squeezing the others, so
+   * drawing into a held card fans out like a hand. Taller spreads reflow within their bounds.
+   * Returns the new width, or null to leave the layout alone.
+   */
+  private fanWidth(d: Decklet, singles: boolean): number | null {
+    const want = (n: number) => Math.max(CARD_W * 1.51, CARD_W * 0.8 * Math.min(n, 7));
+    if (singles) return want(d.cards.length);
+    if (d.layout.kind !== 'grid' || d.layout.h > CARD_H * 1.5) return null;
+    const w = Math.max(d.layout.w, want(d.cards.length));
+    return w > d.layout.w + 1e-6 ? w : null;
   }
 
   /** Height to drop `d` at so it lands on top of whatever its footprint overlaps. */
@@ -419,7 +473,7 @@ export class Interaction {
 
   // ---- held poses --------------------------------------------------------------------
 
-  private updateHeld(h: HandRt, now: number) {
+  private updateHeld(h: HandRt, now: number, dt: number) {
     const held = h.held;
     if (!held) return;
     const d = this.state.decklets[held.d];
@@ -434,20 +488,14 @@ export class Interaction {
     if (held.mode === 'grip') {
       this.gripMatrix(h).multiply(held.offset).decompose(p, q, new THREE.Vector3());
     } else {
-      if (!held.upright) {
-        q.copy(h.aimQ).multiply(new THREE.Quaternion().setFromAxisAngle(X, -THREE.MathUtils.degToRad(TUNE.tiltDeg)));
-        p.copy(this.pinchCenter(h, q));
-        const n = Z.clone().applyQuaternion(q);
-        const toHead = this.headP.clone().sub(p).normalize();
-        if (n.dot(toHead) > Math.cos(THREE.MathUtils.degToRad(TUNE.uprightDeg))) {
-          // Finger emulation: once per pickup, spin the card to face the viewer, upright.
-          const target = facing(p, this.headP);
-          held.upright = h.aimQ.clone().invert().multiply(target);
-          held.tween = { from: poseOf(d), t0: now };
-        }
-      }
-      if (held.upright) q.copy(h.aimQ).multiply(held.upright);
-      p.copy(this.pinchCenter(h, q));
+      if (!held.local) this.attachPinch(h, d);
+      const target = h.aimQ.clone().multiply(held.tq);
+      held.cq!.slerp(target, 1 - Math.pow(1 - TUNE.pinchRotFilter, dt * 90));
+      q.copy(held.cq!).multiply(held.local!.q);
+      p.copy(held.local!.p).applyQuaternion(held.cq!).add(h.tip);
+      this.pinchGestures(h, d, p, q);
+      q.copy(held.cq!).multiply(held.local!.q);
+      p.copy(held.local!.p).applyQuaternion(held.cq!).add(h.tip);
     }
     if (held.tween) {
       const a = Math.min(1, (now - held.tween.t0) / TUNE.tweenMs);
@@ -457,12 +505,60 @@ export class Interaction {
       if (a >= 1) held.tween = null;
     }
     writePose(d, p, q);
+    if (d.layout.kind === 'stack' && !held.tween) this.matchSeenSideHeld(h, d);
   }
 
-  /** Card center when pinched at its bottom edge by the fingertip. */
-  private pinchCenter(h: HandRt, q: THREE.Quaternion) {
-    return new THREE.Vector3(0, CARD_H / 2 - TUNE.pinchGripM, 0).applyQuaternion(q).add(h.tip);
+  /** Udon's finger emulation: tilt toward the viewer on lifting off, then latch face-on. */
+  private pinchGestures(h: HandRt, d: Decklet, p: THREE.Vector3, q: THREE.Quaternion) {
+    const held = h.held!;
+    const toHead = this.headP.clone().sub(p).normalize();
+    const front = (r: THREE.Quaternion) => Z.clone().multiplyScalar(d.faceUp ? 1 : -1).applyQuaternion(r);
+    if (!held.lifted) {
+      if (h.touching && h.tip.distanceTo(held.downTip) < TUNE.liftTiltM) return;
+      held.lifted = true;
+      // Tilt 40° about the axis that turns the card toward the head, whichever way shows more front.
+      let axis = new THREE.Vector3().crossVectors(Z.clone().applyQuaternion(q), toHead);
+      if (axis.lengthSq() < 1e-6) axis = X.clone().applyQuaternion(this.headQ);
+      axis.normalize();
+      const rad = THREE.MathUtils.degToRad(TUNE.liftTiltDeg);
+      const pos = new THREE.Quaternion().setFromAxisAngle(axis, rad).multiply(q);
+      const neg = new THREE.Quaternion().setFromAxisAngle(axis, -rad).multiply(q);
+      this.setPinchTarget(h, front(pos).dot(toHead) >= front(neg).dot(toHead) ? pos : neg);
+      return;
+    }
+    const ang = THREE.MathUtils.radToDeg(front(q).angleTo(toHead));
+    if (!held.upright && ang <= TUNE.uprightEnterDeg) {
+      const f = facing(p, this.headP);
+      if (!d.faceUp) f.multiply(FLIP_Y);
+      this.setPinchTarget(h, f);
+      held.upright = true;
+    } else if (held.upright && ang >= TUNE.uprightExitDeg) {
+      held.upright = false;
+    }
   }
+
+  /**
+   * A held stack is whichever way up the player sees it (as setting it down upside down already
+   * does): faces toward the head means face-up. turnOver relabels without changing the look, so
+   * the hold re-latches to the new pose.
+   */
+  private matchSeenSideHeld(h: HandRt, d: Decklet) {
+    const n = Z.clone().applyQuaternion(new THREE.Quaternion(...d.quat));
+    const facingHead = n.dot(this.headP.clone().sub(new THREE.Vector3(...d.pos)).normalize());
+    const seesFaces = d.faceUp ? facingHead > -0.3 : facingHead < -0.3;
+    if (seesFaces === d.faceUp) return;
+    if (!this.dispatch({ t: 'turnOver', d: d.id }).ok) return;
+    const held = h.held!;
+    if (held.mode === 'grip') held.offset = this.latchOffset(h, d);
+    else held.local = this.localToCursor(h.tip, held.cq!, poseOf(d));
+    for (const n of HANDS) {
+      const o = this.hands[n];
+      if (o !== h && o.held?.d === d.id && o.held.mode === 'grip') o.held.offset = this.latchOffset(o, d);
+    }
+    this.onEvent(`turned over ${d.id}: ${d.faceUp ? 'faces' : 'backs'} toward you`);
+  }
+
+
 
   // ---- two-hand session --------------------------------------------------------------
 
@@ -472,7 +568,7 @@ export class Interaction {
     oh.mode = 'grip';
     oh.tween = null;
     oh.offset = this.latchOffset(o, d);
-    h.held = { d: d.id, mode: 'grip', offset: this.latchOffset(h, d), pending: false, downAt: now, downTip: h.tip.clone(), tween: null, upright: null };
+    h.held = newHeld(d.id, 'grip', this.latchOffset(h, d), false, now, h.tip);
     const sep0 = this.hands.left.tip.distanceTo(this.hands.right.tip);
     const grid = d.layout.kind === 'grid';
     this.session = { d: d.id, first: o.name, grid, committed: grid, sep0, ticks: 0, maxSep: 0, firstOffset: oh.offset.clone() };

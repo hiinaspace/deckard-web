@@ -45,3 +45,27 @@ test('scenes', async ({ page }) => {
   await hand('right', { tip: [plus[0], plus[1], plus[2] + 0.01] as V3 }); await frames(40);
   await page.screenshot({ path: 'shots/6-menu.png' });
 });
+
+test('hand fan', async ({ page }) => {
+  await page.goto('/?test&offline');
+  await page.waitForFunction(() => '__deckard' in window);
+  const d = (fn: string, ...a: unknown[]) => page.evaluate(([fn, a]) => (window as any).__deckard[fn as string](...(a as unknown[])), [fn, a] as const);
+  const hand = (n: string, s: object) => d('hand', n, s);
+  const frames = (k: number) => d('frames', k);
+  await d('loadFixture');
+  await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
+  // A hand fan: the left hand holds a drawn card up; the right draws more and drops them on it.
+  const lib = await page.evaluate(() => (window as any).__deckard.summary().decklets.find((x: { n: number }) => x.n > 20).pos) as V3;
+  const LIB = [lib[0], 0.01, lib[2]] as V3;
+  await hand('left', { tip: LIB }); await frames(30);
+  await hand('left', { trigger: true }); await frames(4);
+  await hand('left', { tip: [-0.08, 0.22, 0.12] as V3 }); await hand('right', { tip: [0.25, 0.15, 0.2] as V3 }); await frames(40);
+  for (let i = 0; i < 4; i++) {
+    await hand('right', { tip: LIB }); await frames(30);
+    await hand('right', { trigger: true }); await frames(4);
+    await hand('right', { tip: [-0.06, 0.22, 0.12] as V3 }); await frames(40);
+    await hand('right', { trigger: false }); await frames(10);
+  }
+  await hand('right', { tip: [0.25, 0.1, 0.25] as V3 }); await frames(40);
+  await page.screenshot({ path: 'shots/7-hand-fan.png' });
+});

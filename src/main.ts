@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
+import { cardBias, fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
 import { MAT, setCardScale } from './dims';
 import { FlatInput } from './flat';
 import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend } from './input';
@@ -88,7 +88,8 @@ debug.enabled = params.has('debug');
 
 // Per-browser settings that aren't sizes.
 const SETTINGS_KEY = 'deckard-web:settings:v1';
-const settings: { sound: boolean; vrScale: number } = { sound: true, vrScale: 1, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
+const settings: { sound: boolean; vrScale: number; texBias: number } = { sound: true, vrScale: 1, texBias: TUNE.texBias, ...(TEST ? {} : JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}')) };
+cardBias.value = settings.texBias;
 const saveSettings = () => { if (!TEST) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); sound.enabled = settings.sound; };
 
 const sound = new Sound();
@@ -132,6 +133,16 @@ const menu = new WristMenu([
   },
   { label: () => `Debug: ${debug.enabled ? 'on' : 'off'}`, act: () => { debug.enabled = !debug.enabled; menu.refresh(); } },
   { label: () => `Sound: ${settings.sound ? 'on' : 'off'}`, act: () => { settings.sound = !settings.sound; saveSettings(); menu.refresh(); } },
+  {
+    // Mip bias for card faces: how far past the GPU's choice to sample sharper (live).
+    label: () => `Sharpness ${(-settings.texBias).toFixed(1)}`,
+    act: () => {
+      const steps = [-1, -1.5, -2, 0, -0.5];
+      settings.texBias = steps[(steps.indexOf(settings.texBias) + 1) % steps.length];
+      cardBias.value = settings.texBias;
+      saveSettings(); menu.refresh();
+    },
+  },
   {
     // Render resolution relative to the runtime's recommendation; applies when VR next starts.
     label: () => `VR res ${settings.vrScale}×${renderer.xr.isPresenting && settings.vrScale !== sessionScale ? ' (re-enter)' : ''}`,
@@ -355,7 +366,7 @@ renderer.setAnimationLoop((t, frame) => {
 function summary() {
   return {
     decklets: Object.values(state.decklets).map(d => ({
-      id: d.id, n: d.cards.length, faceUp: d.faceUp, tapped: d.tapped, tabled: d.tabled, layout: d.layout.kind,
+      id: d.id, n: d.cards.length, faceUp: d.faceUp, tapped: d.tapped, tabled: d.tabled, layout: d.layout.kind, w: d.layout.kind === 'grid' ? d.layout.w : 0,
       pos: d.pos.map(v => Math.round(v * 1000) / 1000), heldBy: ix.heldBy(d.id),
       top: state.defs[state.cards[d.cards[0]]?.def]?.name, order: d.cards.join(','),
       faces: d.cards.map(c => state.cards[c].face),
@@ -418,6 +429,7 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   },
   loadDecklist: (text?: string) => loadDeck(text ?? deckText.value),
   tune: TUNE,
+  cardBias: () => cardBias.value,
   /** Table-space normal (+Z) and up (+Y) of the decklet a hand holds. */
   heldAxes(name: HandName) {
     const d = state.decklets[ix.hands[name].held?.d ?? ''];

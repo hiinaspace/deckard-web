@@ -184,6 +184,9 @@ async function fetchImage(url: string): Promise<{ img: ImageBitmap; cached: bool
   return { img: await createImageBitmap(await res.blob()), cached };
 }
 
+/** Mip LOD bias for card faces (negative = sharper); shared by every card material. */
+export const cardBias = { value: TUNE.texBias };
+
 export class Textures {
   readonly back: THREE.Texture;
   private cache = new Map<string, THREE.Texture>();
@@ -200,7 +203,7 @@ export class Textures {
 
   private prep(t: THREE.Texture) {
     t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    t.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     return t;
   }
 
@@ -251,11 +254,13 @@ export class Textures {
       m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.38, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
       // Sample one notch sharper than the GPU's mip choice: card text stays readable at arm's
       // length, where trilinear filtering would already blur it.
+      // The bias is one shared uniform, so the Sharpness setting changes every card live.
       m.onBeforeCompile = sh => {
-        sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>',
-          THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', `texture2D( map, vMapUv, ${TUNE.texBias.toFixed(2)} )`));
+        sh.uniforms.cardBias = cardBias;
+        sh.fragmentShader = 'uniform float cardBias;\n' + sh.fragmentShader.replace('#include <map_fragment>',
+          THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', 'texture2D( map, vMapUv, cardBias )'));
       };
-      m.customProgramCacheKey = () => `card-bias${TUNE.texBias}`;
+      m.customProgramCacheKey = () => 'card-bias-uniform';
       this.mats.set(t, m);
     }
     return m;

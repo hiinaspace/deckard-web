@@ -75,3 +75,15 @@ test('desktop menu lies on the table; clear needs a second press', async ({ page
   await press();
   expect((await t.frames(1)).decklets.length).toBe(0);
 });
+
+test('Sharpness cycles the card mip bias live', async ({ page }) => {
+  const t = await boot(page);
+  expect(await t.d('cardBias')).toBe(-1);
+  await t.d('menuKey'); await t.frames(2);
+  const b = await t.button('Sharpness');
+  await t.hand('right', { tip: b }); await t.frames(20);
+  await t.hand('right', { trigger: true }); await t.frames(3);
+  await t.hand('right', { trigger: false }); await t.frames(3);
+  expect(await t.d('cardBias')).toBe(-1.5);
+  expect(await t.button('Sharpness 1.5')).not.toBeNull();
+});
