@@ -3,10 +3,10 @@ import { floorMaterial } from './surfaces';
 import { QuadPreview } from './xrlayer';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { cardBias, cardSS, fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
-import { MAT, setCardScale } from './dims';
+import { CENTER, DECK_X, MAT, setCardScale } from './dims';
 import { FlatInput } from './flat';
 import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend, type InputFrame } from './input';
-import { deckletCells, deckletMatrix, Interaction, TABLE_BASE_Q, tabledFacing } from './interaction';
+import { deckletCells, deckletMatrix, Interaction, TABLE_BASE_Q } from './interaction';
 import { GRID_DZ } from './dims';
 import { emptyTable, type CardDef, type Op, type TableState, type Quat4 } from './table';
 import { tipOffset, TUNE } from './tune';
@@ -18,7 +18,8 @@ import { Avatars } from './net/avatars';
 import { localLinks } from './net/link';
 import { Mirror, poseOf } from './net/mirror';
 import { remoteLinks } from './net/remote-link';
-import { Guest, Host, SEAT_YAW, type Pose, type Sync, type SyncEvents } from './net/sync';
+import { Guest, Host, type Pose, type Sync, type SyncEvents } from './net/sync';
+import { seatPoint, seatQuat, seatViewTransform } from './seats';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
@@ -258,15 +259,12 @@ const syncEvents: SyncEvents = {
 
 /** Turn the table so `seat` is the side nearest this player. */
 function setSeat(seat: number) {
-  tableRoot.rotation.set(0, -SEAT_YAW[seat % SEAT_YAW.length], 0);
+  seatViewTransform(seat, tableRoot);
   ix.reset();
 }
 const mySeat = () => sync?.seat ?? 0;
 /** A table-space point on my side: (x, z) as seen from seat 0, turned round to my seat. */
-function atMySeat(x: number, z: number): [number, number] {
-  const a = SEAT_YAW[mySeat() % SEAT_YAW.length];
-  return [x * Math.cos(a) + z * Math.sin(a), -x * Math.sin(a) + z * Math.cos(a)];
-}
+const atMySeat = (x: number, z: number) => seatPoint(mySeat(), x, z);
 
 function becomeHost(): Host {
   if (sync?.role === 'host') return sync as Host;
@@ -370,7 +368,7 @@ function spawnDeck(defs: CardDef[], deck: string[], x: number, faceUp: boolean, 
   tex.preload(defs);
   // On my side of the table, turned to face my seat.
   const [px, pz] = atMySeat(x, 0.04);
-  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), SEAT_YAW[mySeat() % SEAT_YAW.length]).multiply(TABLE_BASE_Q);
+  const q = seatQuat(mySeat()).multiply(TABLE_BASE_Q);
   return ix.dispatch({ t: 'spawn', defs, deck, faceUp, shuffle, pos: [px, 0.0002, pz], quat: q.toArray() as Quat4, tabled: true });
 }
 
@@ -384,24 +382,24 @@ function newTable() {
  * counter at 20 by the player's left. Added to new and loaded tables (and to restored ones that
  * predate it); the test fixture leaves it out unless a test asks.
  */
-/** Where the player sits, table-local (the flat camera's spot): kit items face it. */
-const SEAT = { x: 0, z: 0.44 };
+/** Udon's kit, square to the table and read from my seat: bags right of my side, a life counter left. */
 function spawnKit() {
-  const facingSeat = (x: number, z: number) => { const q = tabledFacing({ x, z }, SEAT); return [q.x, q.y, q.z, q.w] as Quat4; };
+  const q = seatQuat(mySeat()).multiply(TABLE_BASE_Q).toArray() as Quat4;
+  const at = (x: number, z: number): [number, number, number] => { const [px, pz] = atMySeat(x, z); return [px, 0.0002, pz]; };
   if (!Object.values(state.decklets).some(d => d.kind === 'bag')) {
     (['counter', 'dice', 'note'] as const).forEach((bag, i) =>
-      ix.dispatch({ t: 'spawnItem', kind: 'bag', bag, pos: [MAT.w / 2 + 0.1, 0.0002, -0.1 + i * 0.085], quat: facingSeat(MAT.w / 2 + 0.1, -0.1 + i * 0.085), tabled: true }));
+      ix.dispatch({ t: 'spawnItem', kind: 'bag', bag, pos: at(0.405, -0.1 + i * 0.085), quat: q, tabled: true }));
   }
   if (!Object.values(state.decklets).some(d => d.kind === 'counter')) {
-    ix.dispatch({ t: 'spawnItem', kind: 'counter', counter: 20, pos: [-MAT.w / 2 - 0.07, 0.0002, 0.12], quat: facingSeat(-MAT.w / 2 - 0.07, 0.12), tabled: true });
+    ix.dispatch({ t: 'spawnItem', kind: 'counter', counter: 20, pos: at(-0.375, 0.12), quat: q, tabled: true });
   }
 }
 
 function loadFixture() {
   newTable();
   const fx = fixtureDecks();
-  spawnDeck(fx.defs, fx.library, MAT.w / 2 - 0.08, false, true);
-  spawnDeck([], fx.pile, -MAT.w / 2 + 0.08, true, false);
+  spawnDeck(fx.defs, fx.library, DECK_X, false, true);
+  spawnDeck([], fx.pile, -DECK_X, true, false);
   if (!TEST) spawnKit();
   status('Loaded the offline fixture: a face-down library (right) and a face-up pile (left).');
 }
@@ -414,7 +412,7 @@ async function loadDeck(text: string) {
     if (!deck.length) { status(`Nothing found. Missing: ${missing.join(', ')}`); return; }
     // At a shared table a deck joins it; alone, it replaces the table.
     if (!sync?.peers().length && sync?.role !== 'guest') { newTable(); spawnKit(); }
-    spawnDeck(defs, deck, MAT.w / 2 - 0.08, false, true);
+    spawnDeck(defs, deck, DECK_X, false, true);
     status(`Loaded ${deck.length} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}. Library is face-down on the right.`);
   } catch (error) {
     status(`Deck load failed: ${error}`);
@@ -534,7 +532,9 @@ const ghost = (() => {
     new THREE.LineBasicMaterial({ color: 0x8fd3ff }));
   const seat = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.05, 3).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0x8fd3ff, transparent: true, opacity: 0.6 }));
-  seat.position.set(0, 0.01, MAT.d / 2 + 0.06); // points from the seat toward the table
+  mat.position.set(CENTER.x, 0, CENTER.z);
+  edge.position.set(CENTER.x, 0, CENTER.z);
+  seat.position.set(0, 0.01, CENTER.z + MAT.d / 2 + 0.06); // points from my seat toward the table
   g.add(mat, edge, seat);
   g.visible = false;
   g.renderOrder = 5;

@@ -54,6 +54,9 @@ Card images and Scryfall lookups are cached in the browser, so reloading a deck 
 
 ## Run it
 
+Play it at <https://hiinaspace.github.io/deckard-web/> (built from `main` on every push).
+
+
 ```sh
 npm install
 npm run dev     # then open http://127.0.0.1:5174

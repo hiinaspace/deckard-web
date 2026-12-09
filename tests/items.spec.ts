@@ -14,7 +14,7 @@ async function boot(page: Page) {
   await d('kit');
   return {
     d,
-    hand: (n: 'left' | 'right', s: { tip?: V3; trigger?: boolean; grip?: boolean; pitch?: number }) => d('hand', n, s),
+    hand: (n: 'left' | 'right', s: { tip?: V3; trigger?: boolean; grip?: boolean; pitch?: number; yaw?: number }) => d('hand', n, s),
     frames: (k: number) => d('frames', k),
     items: () => d('items') as Promise<Item[]>,
   };
@@ -136,29 +136,21 @@ function topEdge(q: number[]) {
   return [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)];
 }
 
-test('kit items face the seat; a bag can be gripped and moved, and faces you when set down', async ({ page }) => {
+test('kit items lie square to the table; a bag can be gripped, moved and set down square', async ({ page }) => {
   const t = await boot(page);
-  for (const it of await t.items()) {
-    // Top edge points away from the seat (0, z 0.44): the label reads upright from there.
-    const e = topEdge((it as any).quat);
-    const away = [it.pos[0] - 0, it.pos[2] - 0.44];
-    const n = Math.hypot(...away);
-    expect((e[0] * away[0] + e[2] * away[1]) / n).toBeGreaterThan(0.99);
-  }
+  const square = (q: number[]) => { const e = topEdge(q); return Math.max(Math.abs(e[0]), Math.abs(e[2])); };
+  for (const it of await t.items()) expect(topEdge((it as any).quat)[2]).toBeCloseTo(-1, 3); // reads from seat 0
   const bag = (await t.items()).find(i => i.bag === 'dice')!;
   await t.hand('right', { tip: BAG.dice }); await t.frames(30);
   await t.hand('right', { grip: true }); await t.frames(5);
   expect((await t.items()).find(i => i.id === bag.id)?.heldBy).toBe('right');
-  await t.hand('right', { tip: [0.42, 0.1, 0.25] }); await t.frames(30);
-  await t.hand('right', { tip: [0.42, 0.02, 0.25] }); await t.frames(30);
-  const head = (await page.evaluate(() => (window as any).__deckard.heldAxes('right'))).head as V3;
+  await t.hand('right', { tip: [0.42, 0.1, 0.25], yaw: 20 }); await t.frames(30);
+  await t.hand('right', { tip: [0.42, 0.02, 0.25], yaw: 20 }); await t.frames(30);
   await t.hand('right', { grip: false }); await t.frames(5);
   const moved = (await t.items()).find(i => i.id === bag.id)!;
   expect(moved.tabled).toBe(true);
   expect(moved.pos[2]).toBeGreaterThan(0.2);
-  const e = topEdge((moved as any).quat);
-  const away = [moved.pos[0] - head[0], moved.pos[2] - head[2]];
-  expect((e[0] * away[0] + e[2] * away[1]) / Math.hypot(...away)).toBeGreaterThan(0.99);
+  expect(square((moved as any).quat)).toBeCloseTo(1, 3);
 });
 
 test('a note held in one hand stays still while the other hand draws on it', async ({ page }) => {

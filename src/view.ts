@@ -4,7 +4,7 @@ import { velvetMaterial, woodMaterial } from './surfaces';
 import type { LayerItem } from './xrlayer';
 import { buildItem, dieQuat, type ItemNode } from './itemview';
 import { DIE, dieSlot } from './items';
-import { CARD_H, CARD_SCALE, CARD_T, CARD_W, GRID_DZ, MAT, TABLE } from './dims';
+import { CARD_H, CARD_SCALE, CARD_T, CARD_W, CENTER, GRID_DZ, MAT, TABLE } from './dims';
 import { HANDS, type HandName } from './input';
 import { deckletCells, deckletExtents, deckletMatrix, TAP_Q, type HandRt, type Interaction } from './interaction';
 import { TUNE } from './tune';
@@ -65,10 +65,10 @@ export class TableView {
   constructor(private tex: Textures) {
     const aniso = tex.maxAnisotropy;
     const top = new THREE.Mesh(new THREE.BoxGeometry(TABLE.w, 0.03, TABLE.d), woodMaterial(TABLE.w, TABLE.d, aniso));
-    top.position.y = -0.015;
+    top.position.set(CENTER.x, -0.015, CENTER.z);
     const mat = new THREE.Mesh(new THREE.PlaneGeometry(MAT.w, MAT.d), velvetMaterial(MAT.w, MAT.d, aniso));
     mat.rotation.x = -Math.PI / 2;
-    mat.position.y = 0.0002;
+    mat.position.set(CENTER.x, 0.0002, CENTER.z);
     this.root.add(top, mat);
     for (const l of [this.strokeLine, this.counterLine]) { l.frustumCulled = false; l.visible = false; l.renderOrder = 15; this.root.add(l); }
     const mk = (h: HandName) => {

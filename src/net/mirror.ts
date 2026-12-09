@@ -8,6 +8,7 @@ import { HANDS, type InputFrame } from '../input';
 import { Interaction } from '../interaction';
 import { emptyTable, type Op, type Quat4, type TableState, type Vec3 } from '../table';
 import { Guest, loopback, type Host, type Pose, type SyncEvents } from './sync';
+import { turnPoint } from '../seats';
 
 const HALF = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 
@@ -56,7 +57,8 @@ export class Mirror {
       const keys = d.cards.map(c => s.cards[c].def);
       const defs = [...new Set(keys)].map(k => s.defs[k]);
       const q = HALF.clone().multiply(new THREE.Quaternion(...d.quat));
-      const op: Op = { t: 'spawn', defs, deck: keys, faceUp: d.faceUp, pos: [-d.pos[0], d.pos[1], -d.pos[2]], quat: q.toArray() as Quat4, tabled: d.tabled };
+      const p = turnPoint(new THREE.Vector3(...d.pos), Math.PI);
+      const op: Op = { t: 'spawn', defs, deck: keys, faceUp: d.faceUp, pos: p.toArray() as Vec3, quat: q.toArray() as Quat4, tabled: d.tabled };
       this.guest.dispatch(op);
     }
     this.onEvent('mirror: dealt copies of your decks');
@@ -64,7 +66,7 @@ export class Mirror {
 
   /** Your input this frame, already in table space; the mirror acts on it turned half round. */
   step(local: InputFrame, dt: number, now: number) {
-    const turn = (p: THREE.Vector3) => p.clone().applyQuaternion(HALF);
+    const turn = (p: THREE.Vector3) => turnPoint(p.clone(), Math.PI);
     const f: InputFrame = {
       headPos: turn(local.headPos), headQuat: HALF.clone().multiply(local.headQuat),
       hands: {

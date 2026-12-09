@@ -15,8 +15,7 @@ import { applyAs, type Op, type Result, type TableState } from '../table';
 import type { Connect, Link } from './link';
 
 export const MAX_SEATS = 4;
-/** Seat k sits this far round the table from seat 0 (which is on the +Z side). */
-export const SEAT_YAW = [0, Math.PI, Math.PI / 2, -Math.PI / 2];
+export { SEAT_YAW } from '../seats';
 
 type V3 = [number, number, number];
 type Q4 = [number, number, number, number];

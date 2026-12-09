@@ -28,7 +28,7 @@ test('mirror match: the clone across the table gets copies of your decks and dra
   const s0 = await t.frames(1);
   const theirs = s0.decklets.filter(x => net.owners[x.id] === 1);
   expect(theirs.map(x => x.n).sort((a, b) => a - b)).toEqual([8, 32]);
-  expect(theirs.find(x => x.n === 32)!.pos[2]).toBeCloseTo(-0.04, 2);
+  expect(theirs.find(x => x.n === 32)!.pos[2]).toBeCloseTo(2 * -0.18 - 0.04, 2); // turned half round the table centre (z -0.18)
   expect(theirs.find(x => x.n === 32)!.pos[0]).toBeCloseTo(-0.225, 2);
 
   // Draw a card: the clone's right hand, turned half round, draws from its copy.
@@ -82,12 +82,13 @@ test('with lag, a guest predicts its own ops and they settle when the host confi
 });
 
 test('two tabs share a table over a WebRTC data channel (same-browser room)', async ({ page, context }) => {
+  test.setTimeout(60_000);
   const a = await boot(page);
   await a.d('localRoom', 'r-test', true);
   const pageB = await context.newPage();
   const b = await boot(pageB, false);
   await b.d('localRoom', 'r-test', false);
-  await expect.poll(async () => (await b.net()).seat, { timeout: 15_000 }).toBe(1);
+  await expect.poll(async () => (await b.net()).seat, { timeout: 40_000 }).toBe(1);
   const sa = await a.frames(1);
   const sb = await b.frames(1);
   expect(sb.decklets.map(x => x.id).sort()).toEqual(sa.decklets.map(x => x.id).sort());

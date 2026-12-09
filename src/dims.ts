@@ -8,8 +8,15 @@ export let CARD_W = BASE_W;
 export let CARD_H = BASE_H;
 export const CARD_T = 0.0004; // per-card stack thickness (sleeved-ish)
 export const GRID_DZ = 0.0003; // depth step between overlapping cards in a grid
-export const TABLE = { w: 1.2, d: 0.8 };
-export const MAT = { w: 0.61, d: 0.355 };
+/**
+ * Table space is seat 0's frame (seat 0 at +Z). The shared table's centre is CENTER: the mat runs
+ * from seat 0's near edge (z 0.18) across to the far seat's, and other seats turn about CENTER.
+ */
+export const CENTER = { x: 0, z: -0.18 };
+export const TABLE = { w: 1.2, d: 1.16 };
+export const MAT = { w: 0.7, d: 0.72 };
+/** One player's deck spots (left pile, right library), as seen from their seat. */
+export const DECK_X = 0.225;
 
 export function setCardScale(s: number) {
   CARD_SCALE = s;

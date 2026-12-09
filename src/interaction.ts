@@ -131,12 +131,6 @@ function facing(from: THREE.Vector3, to: THREE.Vector3) {
 }
 
 /** Tabled orientation with the decklet's top edge snapped to the nearest table axis. */
-/** Lying flat with its top edge pointing away from `head` (labels and counters read upright). */
-export function tabledFacing(p: { x: number; z: number }, head: { x: number; z: number }) {
-  const yaw = Math.atan2(-(p.x - head.x), -(p.z - head.z));
-  return new THREE.Quaternion().setFromAxisAngle(Y, yaw).multiply(TABLE_BASE_Q);
-}
-
 function tabledQuat(q: THREE.Quaternion) {
   const ly = Y.clone().applyQuaternion(q);
   let yaw = Math.atan2(-ly.x, -ly.z);
@@ -476,8 +470,7 @@ export class Interaction {
       const n = Z.clone().applyQuaternion(new THREE.Quaternion(...d.quat));
       if (n.y < -0.3) this.dispatch({ t: 'turnOver', d: d.id });
       const at = new THREE.Vector3(...d.pos);
-      // Counters and bags turn to face you when set down; everything else snaps to 90°.
-      const q = d.kind === 'counter' || d.kind === 'bag' ? tabledFacing(at, this.headP) : tabledQuat(new THREE.Quaternion(...d.quat));
+      const q = tabledQuat(new THREE.Quaternion(...d.quat));
       const y = this.placeHeight(d, at.x, at.z, q);
       this.dispatch({ t: 'place', d: d.id, pos: [at.x, y, at.z], quat: [q.x, q.y, q.z, q.w], tabled: true });
       this.haptic(h.name, 0.25, 20);
@@ -819,7 +812,8 @@ export class Interaction {
     if (Object.values(this.state.decklets).filter(x => x.kind === kind).length >= (kind === 'note' ? 10 : kind === 'counter' ? 20 : 30)) {
       this.haptic(h.name, 0.5, 60); this.onEvent(`${kind} limit`); return;
     }
-    const q = kind === 'note' ? facing(h.tip, this.headP) : tabledFacing(h.tip, this.headP);
+    // Notes face you (Udon); everything else comes out square to its bag.
+    const q = kind === 'note' ? facing(h.tip, this.headP) : new THREE.Quaternion(...bag.quat);
     const r = this.dispatch({ t: 'spawnItem', kind, pos: [h.tip.x, h.tip.y + 0.01, h.tip.z], quat: [q.x, q.y, q.z, q.w], tabled: false });
     if (!r.ok || !r.created) return;
     const d = this.state.decklets[r.created];
