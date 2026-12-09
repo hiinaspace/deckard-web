@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { BAG, COUNTER_R, COUNTER_T, DIE, dieSlot } from './items';
+import { BAG, COUNTER_R, COUNTER_T, DIE, diePos } from './items';
 import type { Decklet } from './table';
 
 // Meshes for bags, counters, dice and notecards. Each decklet is drawn in its local frame
@@ -141,7 +141,7 @@ export function buildItem(d: Decklet): ItemNode {
       const { mats, geo } = dieAssets();
       d.dice!.forEach((x, i) => {
         const m = new THREE.Mesh(geo, mats);
-        const s = dieSlot(i);
+        const s = diePos(d, i);
         m.position.set(s.x, s.y, DIE / 2);
         m.quaternion.copy(dieQuat(x.v, x.yaw));
         group.add(m); dice.push(m);

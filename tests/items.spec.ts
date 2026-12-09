@@ -79,6 +79,7 @@ test('dice: merge two, pluck one back out, throw them onto the mat', async ({ pa
   expect(dice.find(i => i.heldBy === 'left')?.dice).toHaveLength(1);
   await t.hand('left', { trigger: false }); await t.frames(5);
   // Throw: grip the pair, lift, swing toward the far side and let go mid-swing.
+  await page.waitForFunction(() => (window as any).__deckard.physics(), null, { timeout: 15_000 });
   const pair = dice.find(i => i.heldBy !== 'left')!;
   await t.hand('right', { tip: [pair.pos[0], 0.03, pair.pos[2]] }); await t.frames(30);
   await t.hand('right', { grip: true }); await t.frames(5);
@@ -87,11 +88,13 @@ test('dice: merge two, pluck one back out, throw them onto the mat', async ({ pa
   await t.hand('right', { grip: false }); await t.frames(1);
   const thrown = (await t.items()).find(i => i.id === pair.id)!;
   expect(thrown.tabled).toBe(true);
-  expect(Math.abs(thrown.pos[0])).toBeLessThanOrEqual(0.61 / 4 + 1e-6);
-  expect(Math.abs(thrown.pos[2])).toBeLessThanOrEqual(0.355 / 4 + 1e-6);
+  // Simulated: it came to rest on the table (1.2 × 1.16 m about z -0.18), beyond where it left the hand.
+  expect(Math.abs(thrown.pos[0])).toBeLessThan(0.6);
+  expect(Math.abs(thrown.pos[2] + 0.18)).toBeLessThan(0.58);
+  expect(thrown.pos[2]).toBeLessThan(0.25);
   expect(thrown.dice!.every(v => v >= 1 && v <= 6)).toBe(true);
   const ev = await page.evaluate(() => (window as any).__deckard.xr().events) as string[];
-  expect(ev.some(e => e.startsWith('dice thrown'))).toBe(true);
+  expect(ev.some(e => e.startsWith('dice thrown (physics)'))).toBe(true);
   await t.frames(60); // let the flight finish without errors
 });
 
@@ -174,4 +177,12 @@ test('a note held in one hand stays still while the other hand draws on it', asy
   const p2 = (await t.items()).find(i => i.id === note.id)!;
   expect(p2.strokes).toBe(1);
   expect(Math.hypot(p2.pos[0] - p0[0], p2.pos[1] - p0[1], p2.pos[2] - p0[2])).toBeGreaterThan(0.005); // back in the hand
+});
+
+test('physics dice: the replayed flight ends exactly where the roll says they rest', async ({ page }) => {
+  await boot(page);
+  await page.waitForFunction(() => (window as any).__deckard.physics(), null, { timeout: 15_000 });
+  const m = await page.evaluate(() => (window as any).__deckard.restMismatch()) as { maxM: number; maxDeg: number };
+  expect(m.maxM).toBeLessThan(0.002);
+  expect(m.maxDeg).toBeLessThan(3);
 });

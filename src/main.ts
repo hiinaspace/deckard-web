@@ -15,6 +15,7 @@ import { DebugView, type LogEntry } from './debug';
 import { WristMenu } from './menu';
 import { Sound, type SoundKind } from './sound';
 import { Avatars } from './net/avatars';
+import { physicsReady, preloadPhysics, restMismatch } from './dicesim';
 import { localLinks } from './net/link';
 import { Mirror, poseOf } from './net/mirror';
 import { remoteLinks } from './net/remote-link';
@@ -221,7 +222,8 @@ function saveSoon() {
 const eventLog: LogEntry[] = [];
 function logEvent(msg: string) { eventSound(msg); eventLog.push({ t: clock, msg }); if (eventLog.length > 200) eventLog.shift(); console.debug('event', msg); }
 ix.onEvent = logEvent;
-ix.onThrow = (id, from) => view.throwFrom(id, from);
+ix.onThrow = (id, from, path) => view.throwFrom(id, from, path);
+void preloadPhysics();
 menu.onEvent = logEvent;
 
 function setState(s: TableState) {
@@ -249,7 +251,7 @@ const syncEvents: SyncEvents = {
     // Ops and poses share one ordered channel: whatever that seat held is settled by this op.
     remoteHeld.delete(by);
     opSound(op);
-    if (op.t === 'roll') { const from = view.shownPose(op.d); if (from) view.throwFrom(op.d, from); }
+    if (op.t === 'roll') { const from = view.shownPose(op.d); if (from) view.throwFrom(op.d, from, op.path); }
     saveSoon();
   },
   pose: (seat, pose) => { avatars.set(seat, pose, clock); remoteHeld.set(seat, pose.held); },
@@ -725,6 +727,8 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     mirrorHeld: mirror ? HANDS.map(n => mirror!.ix.hands[n].held?.d ?? null) : null,
   }),
   dispatch: (op: Op) => ix.dispatch(op),
+  physics: () => physicsReady(),
+  restMismatch: () => restMismatch(),
   tablePose: () => ({ pos: userRoot.position.toArray(), yaw: userRoot.rotation.y, ghost: ghost.visible ? { pos: ghost.position.toArray(), yaw: ghost.rotation.y } : null }),
   stroke: () => ix.stroke,
   transformButton: (hand: HandName) => hands.buttonPos(hand)?.toArray() ?? null,

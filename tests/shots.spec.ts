@@ -87,13 +87,15 @@ test('items', async ({ page }) => {
     await hand('right', { tip: [0.2, 0.01, 0.15] }); await frames(30);
     await hand('right', { trigger: false }); await frames(5);
   }
+  await page.waitForFunction(() => (window as any).__deckard.physics(), null, { timeout: 15_000 });
   await hand('right', { tip: [0.2, 0.03, 0.15] }); await frames(30);
   await hand('right', { grip: true }); await frames(5);
   await hand('right', { tip: [0.2, 0.25, 0.25] }); await frames(40);
   for (let i = 1; i <= 6; i++) { await hand('right', { tip: [0.2 - i * 0.01, 0.25, 0.25 - i * 0.025] }); await frames(1); }
   await hand('right', { grip: false }); await frames(14);
   await page.screenshot({ path: 'shots/8-dice-flight.png' });
-  await frames(60);
+  await hand('right', { tip: [0.4, 0.3, 0.3] }); await frames(260);
+  await page.screenshot({ path: 'shots/8b-dice-rest.png' });
   // A note from the bag, drawn on, held up; the right hand then adjusts the life counter.
   await hand('left', { tip: BAG.note }); await hand('right', { tip: [0.3, 0.3, 0.3] }); await frames(30);
   await hand('left', { trigger: true }); await frames(5);

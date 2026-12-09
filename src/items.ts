@@ -20,6 +20,12 @@ export function dieSlot(i: number) {
   return { x: c * DIE_PITCH, y: r * DIE_PITCH };
 }
 
+/** Where die i sits in its decklet: where it came to rest after a throw, else its grid slot. */
+export function diePos(d: Decklet, i: number) {
+  const at = d.dice?.[i]?.at;
+  return at ? { x: at[0], y: at[1] } : dieSlot(i);
+}
+
 export function itemExtents(d: Decklet): { hx: number; hy: number; thick: number } {
   switch (d.kind) {
     case 'bag': return { hx: BAG.w / 2, hy: BAG.h / 2, thick: BAG.t };
@@ -27,7 +33,7 @@ export function itemExtents(d: Decklet): { hx: number; hy: number; thick: number
     case 'note': return { hx: d.note!.w / 2, hy: d.note!.h / 2, thick: 0.0006 };
     case 'dice': {
       let hx = DIE / 2, hy = DIE / 2;
-      d.dice!.forEach((_, i) => { const s = dieSlot(i); hx = Math.max(hx, Math.abs(s.x) + DIE / 2); hy = Math.max(hy, Math.abs(s.y) + DIE / 2); });
+      d.dice!.forEach((_, i) => { const s = diePos(d, i); hx = Math.max(hx, Math.abs(s.x) + DIE / 2); hy = Math.max(hy, Math.abs(s.y) + DIE / 2); });
       return { hx, hy, thick: DIE };
     }
     default: return { hx: 0.01, hy: 0.01, thick: 0.001 };
@@ -37,6 +43,6 @@ export function itemExtents(d: Decklet): { hx: number; hy: number; thick: number
 /** The die nearest a decklet-local point. */
 export function nearestDie(d: Decklet, lx: number, ly: number) {
   let best = -1, bd = Infinity;
-  d.dice?.forEach((_, i) => { const s = dieSlot(i); const dd = Math.hypot(s.x - lx, s.y - ly); if (dd < bd) { bd = dd; best = i; } });
+  d.dice?.forEach((_, i) => { const s = diePos(d, i); const dd = Math.hypot(s.x - lx, s.y - ly); if (dd < bd) { bd = dd; best = i; } });
   return best;
 }

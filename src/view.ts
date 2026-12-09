@@ -3,7 +3,8 @@ import type { Textures } from './cards';
 import { velvetMaterial, woodMaterial } from './surfaces';
 import type { LayerItem } from './xrlayer';
 import { buildItem, dieQuat, type ItemNode } from './itemview';
-import { DIE, dieSlot } from './items';
+import { DIE, diePos } from './items';
+import { PATH_HZ, pathFrames, pathPose } from './dicesim';
 import { CARD_H, CARD_SCALE, CARD_T, CARD_W, CENTER, GRID_DZ, MAT, TABLE } from './dims';
 import { HANDS, type HandName } from './input';
 import { deckletCells, deckletExtents, deckletMatrix, TAP_Q, type HandRt, type Interaction } from './interaction';
@@ -53,7 +54,7 @@ const EDGE_MAT = new THREE.MeshStandardMaterial({ color: 0xe9e4d8, roughness: 0.
 interface Node { group: THREE.Group; rev: number; kind: string; n: number; scale: number; cardMeshes: THREE.Object3D[]; item?: ItemNode }
 
 /** A thrown dice decklet in flight: from its release pose, spinning each die down to its face. */
-interface Flight { from: { p: THREE.Vector3; q: THREE.Quaternion }; t0: number; axes: THREE.Vector3[]; spins: number[]; scatter: THREE.Vector2[]; phase: number[] }
+interface Flight { from: { p: THREE.Vector3; q: THREE.Quaternion }; t0: number; axes: THREE.Vector3[]; spins: number[]; scatter: THREE.Vector2[]; phase: number[]; /** Recorded physics flight (dicesim), replayed instead of the scripted arc. */ path?: number[] }
 /** Dice throw: the arc, then bounces and tumbling as they roll the rest of the way and regroup. */
 const FLIGHT_S = 0.45, SETTLE_S = 1.1, LAND_AT = 0.7, BOUNCES = 3, BOUNCE_M = 0.04;
 
@@ -89,9 +90,10 @@ export class TableView {
     new THREE.LineBasicMaterial({ color: 0xe8c46a, transparent: true, opacity: 0.8, depthTest: false }));
 
   /** A dice decklet was just thrown from `from`: animate its flight to where the state put it. */
-  throwFrom(id: string, from: { p: THREE.Vector3; q: THREE.Quaternion }) {
+  throwFrom(id: string, from: { p: THREE.Vector3; q: THREE.Quaternion }, path?: number[]) {
     const n = 9;
     this.flights.set(id, {
+      path,
       from: { p: from.p.clone(), q: from.q.clone() }, t0: this.clock,
       axes: Array.from({ length: n }, () => new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize()),
       spins: Array.from({ length: n }, () => 14 + Math.random() * 14),
@@ -154,11 +156,30 @@ export class TableView {
 
   private fly(fl: Flight, node: Node, d: Decklet, sh: { p: THREE.Vector3; q: THREE.Quaternion }, tp: THREE.Vector3, tq: THREE.Quaternion) {
     const t = this.clock - fl.t0;
-    if (t >= FLIGHT_S + SETTLE_S) {
+    const n = d.dice?.length ?? 0;
+    if (fl.path && n && fl.path.length % (7 * n) === 0) {
+      // Replay the recorded flight: the decklet sits at its resting pose and each die is placed
+      // from the path, brought into the decklet's frame.
+      const f = t * PATH_HZ;
+      if (f < pathFrames(fl.path, n) - 1) {
+        sh.p.copy(tp); sh.q.copy(tq);
+        const inv = new THREE.Matrix4().compose(tp, tq, new THREE.Vector3(1, 1, 1)).invert();
+        const invQ = tq.clone().invert();
+        const p = new THREE.Vector3(), q = new THREE.Quaternion();
+        node.item?.dice.forEach((m, i) => {
+          pathPose(fl.path!, n, f, i, p, q);
+          m.position.copy(p.applyMatrix4(inv));
+          m.quaternion.copy(invQ).multiply(q);
+        });
+        return;
+      }
+      fl.t0 = -Infinity; // done: fall through to the rest pose
+    }
+    if (t >= FLIGHT_S + SETTLE_S || fl.t0 === -Infinity) {
       this.flights.delete(d.id);
       sh.p.copy(tp); sh.q.copy(tq);
       node.item?.dice.forEach((m, i) => {
-        const slot = dieSlot(i);
+        const slot = diePos(d, i);
         m.position.set(slot.x, slot.y, DIE / 2);
         m.quaternion.copy(dieQuat(d.dice![i].v, d.dice![i].yaw));
       });
@@ -186,7 +207,7 @@ export class TableView {
     const spread = t < FLIGHT_S ? t / FLIGHT_S : 1 - b * b * (3 - 2 * b);
     node.item?.dice.forEach((m, i) => {
       const k = i % fl.spins.length;
-      const slot = dieSlot(i);
+      const slot = diePos(d, i);
       // Bounce height decays with each bounce and reaches zero at the end.
       const bb = Math.min(1, b + (b > 0 ? fl.phase[k] * (1 - b) : 0));
       const hop = b > 0 ? BOUNCE_M * Math.pow(1 - bb, 2) * Math.abs(Math.sin(Math.PI * BOUNCES * bb)) : 0;

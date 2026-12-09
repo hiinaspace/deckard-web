@@ -24,7 +24,8 @@ try and to hack on. Single player for now; peer-to-peer multiplayer is planned.
   - *Counter:* hold it in one hand, pull the other trigger and move that hand up or down;
     each 2 cm is +1 or -1.
   - *Dice:* drop dice on dice to group them (up to 8); trigger on a group with an empty hand
-    plucks one out. Grip a group and let go with a flick to throw it onto the mat and roll.
+    plucks one out. Grip a group and let go with a flick to throw it: the dice fly, bounce and settle with real
+    physics (Rapier), and pick up into a neat group again when set down.
   - *Note:* a blank card to draw on. Hold it in one hand and draw on it with the other
     fingertip while pulling the trigger (the note holds still while you draw). Grip it with
     both hands to resize it.

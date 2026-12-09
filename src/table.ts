@@ -14,7 +14,7 @@ export type Layout = { kind: 'stack' } | { kind: 'grid'; w: number; h: number };
 /** Non-card table items (Udon's bags, counters, dice and notecards). Cards have no kind. */
 export type ItemKind = 'bag' | 'counter' | 'dice' | 'note';
 /** One d6: `v` is the face toward the decklet's +Z (1-6), `yaw` its turn about that axis. */
-export interface Die { id: string; v: number; yaw: number }
+export interface Die { id: string; v: number; yaw: number; /** Where it came to rest after a throw (decklet-local x, y); none = its grid slot. */ at?: [number, number] }
 /** A drawable card: w×h metres; strokes as flat [u0, v0, u1, v1, ...], 0..10000 across the card. */
 export interface Note { w: number; h: number; strokes: number[][] }
 export const DICE_MAX = 8;
@@ -75,8 +75,12 @@ export type Op =
   | { t: 'setCounter'; d: string; value: number }
   /** Move one die into `to`, or into a new dice decklet at pos/quat (created). */
   | { t: 'moveDie'; from: string; die: string; to?: string; pos?: Vec3; quat?: Quat4 }
-  /** Throw: every die gets a random face and turn; the decklet lands at pos/quat on the table. */
-  | { t: 'roll'; d: string; pos: Vec3; quat: Quat4 }
+  /**
+   * Throw: the decklet lands at pos/quat. With `dice` (from the thrower's physics), each die gets
+   * that face, turn and resting spot; without, random faces in the grid. `path` is the recorded
+   * flight for views to replay; the applier ignores it.
+   */
+  | { t: 'roll'; d: string; pos: Vec3; quat: Quat4; dice?: { v: number; yaw: number; at: [number, number] }[]; path?: number[] }
   | { t: 'stroke'; d: string; pts: number[] }
   | { t: 'resizeNote'; d: string; w: number; h: number; pos: Vec3 };
 
@@ -176,6 +180,8 @@ export function apply(s: TableState, op: Op): Result {
       d.pos = [...op.pos];
       d.quat = [...op.quat];
       d.tabled = op.tabled;
+      // Thrown dice gather back into their grid once picked up and set down.
+      if (d.dice?.some(x => x.at)) { d.dice = d.dice.map(({ at: _, ...x }) => x); d.rev++; }
       return { ok: true };
     }
     case 'merge': {
@@ -186,7 +192,7 @@ export function apply(s: TableState, op: Op): Result {
         if (src.kind !== 'dice' || dst.kind !== 'dice') return { ok: false, why: 'items only merge dice into dice' };
         const room = DICE_MAX - dst.dice!.length;
         if (room < src.dice!.length) return { ok: false, why: 'dice full' };
-        dst.dice!.push(...src.dice!);
+        dst.dice = [...dst.dice!, ...src.dice!].map(({ at: _, ...x }) => x);
         delete s.decklets[src.id];
         dst.rev++;
         return { ok: true };
@@ -284,15 +290,18 @@ export function apply(s: TableState, op: Op): Result {
         dst = { id: created, kind: 'dice', dice: [], cards: [], faceUp: true, tapped: false, layout: { kind: 'stack' }, pos: op.pos ?? [...src.pos], quat: op.quat ?? [...src.quat], tabled: false, rev: 0 };
         s.decklets[created] = dst;
       }
-      dst.dice!.push(die);
+      dst.dice = [...dst.dice!, die].map(({ at: _, ...x }) => x);
       dst.rev++;
-      if (!src.dice!.length) delete s.decklets[src.id]; else src.rev++;
+      if (!src.dice!.length) delete s.decklets[src.id]; else { src.dice = src.dice!.map(({ at: _, ...x }) => x); src.rev++; }
       return { ok: true, created };
     }
     case 'roll': {
       const d = get(op.d);
       if (!d || d.kind !== 'dice') return { ok: false, why: 'not dice' };
-      d.dice = d.dice!.map(x => ({ ...x, v: 1 + Math.floor(rand(s) * 6), yaw: (rand(s) - 0.5) * 0.6 }));
+      const given = op.dice && op.dice.length === d.dice!.length ? op.dice : null;
+      d.dice = d.dice!.map((x, i) => given
+        ? { id: x.id, v: Math.max(1, Math.min(6, Math.round(given[i].v))), yaw: +given[i].yaw || 0, at: [+given[i].at[0] || 0, +given[i].at[1] || 0] }
+        : { id: x.id, v: 1 + Math.floor(rand(s) * 6), yaw: (rand(s) - 0.5) * 0.6 });
       d.pos = [...op.pos]; d.quat = [...op.quat]; d.tabled = true; d.faceUp = true;
       d.rev++;
       return { ok: true };

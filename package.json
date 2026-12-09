@@ -13,6 +13,7 @@
     "frame": "vite build && vite preview --host 127.0.0.1 --port 5173 --strictPort"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
     "three": "^0.187.0",
     "trystero": "^0.27.0"
   },

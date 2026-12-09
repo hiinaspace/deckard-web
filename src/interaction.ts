@@ -1,7 +1,9 @@
 import * as THREE from 'three';
-import { CARD_H, CARD_T, CARD_W, GRID_DZ, MAT, TABLE } from './dims';
+import { CARD_H, CARD_T, CARD_W, CENTER, GRID_DZ, MAT, TABLE } from './dims';
 import { OneEuro3 } from './filter';
-import { COUNTER_STEP_M, dieSlot, itemExtents, nearestDie } from './items';
+import { COUNTER_STEP_M, DIE, diePos, itemExtents, nearestDie } from './items';
+import { dieQuat } from './itemview';
+import { simulateRoll } from './dicesim';
 import { HANDS, type HandName, type InputFrame } from './input';
 import { gridHalfExtents, gridHit, gridLayout } from './layout';
 import { apply, NOTE_MAX, NOTE_MIN, visibleCard, type Decklet, type Op, type Result, type TableState, type Where } from './table';
@@ -146,7 +148,7 @@ export class Interaction {
   /** Stroke being drawn on a held notecard: note-local u,v (0..10000) pairs. */
   stroke: { d: string; hand: HandName; pts: number[]; lastU: number; lastV: number } | null = null;
   /** A dice decklet was thrown from this pose (the view animates the flight). */
-  onThrow: (d: string, from: Pose) => void = () => {};
+  onThrow: (d: string, from: Pose, path?: number[]) => void = () => {};
   headP = new THREE.Vector3(0, 0.45, 0.45);
   headQ = new THREE.Quaternion();
   onOp: (op: Op, r: Result) => void = () => {};
@@ -791,7 +793,7 @@ export class Interaction {
       if (!h.held && hv.dice!.length > 1) {
         // Pluck one die out into its own decklet, in the fingers.
         const m = deckletMatrix(hv);
-        const sl = dieSlot(i);
+        const sl = diePos(hv, i);
         const p = new THREE.Vector3(sl.x, sl.y, 0).applyMatrix4(m);
         const r = this.dispatch({ t: 'moveDie', from: hv.id, die: hv.dice![i].id, pos: [p.x, p.y, p.z], quat: [...hv.quat] });
         if (r.ok && r.created) {
@@ -825,37 +827,50 @@ export class Interaction {
   }
 
   /**
-   * Udon's dice throw: the release velocity's direction (not its speed) picks a line across the
-   * middle half of the mat; the dice land somewhere 15-85% along it. The faces are chosen by the
-   * roll op; the view animates the flight.
+   * A dice throw. With the physics engine loaded, the dice fly from the hand with its release
+   * velocity and a random spin, bounce off the table and its edges and settle; the roll op takes
+   * the outcome and the recorded flight. Without it (still loading), Udon's throw: the release
+   * direction picks a line across the middle of the mat and the faces are random.
    */
   private throwDice(h: HandRt, d: Decklet) {
     const from = poseOf(d);
-    const dir = new THREE.Vector2(h.vel.x, h.vel.z);
-    const o = new THREE.Vector2(d.pos[0], d.pos[2]);
-    const hw = MAT.w * 0.25, hd = MAT.d * 0.25;
-    let target: THREE.Vector2 | null = null;
-    if (dir.lengthSq() > 1e-6) {
-      dir.normalize();
-      // Slab intersection of the ray with the middle rectangle.
-      let t0 = -Infinity, t1 = Infinity;
-      for (const [oc, dc, lim] of [[o.x, dir.x, hw], [o.y, dir.y, hd]] as const) {
-        if (Math.abs(dc) < 1e-9) { if (Math.abs(oc) > lim) { t0 = Infinity; } continue; }
-        const a = (-lim - oc) / dc, b = (lim - oc) / dc;
-        t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b));
+    const m = deckletMatrix(d);
+    const dq = new THREE.Quaternion(...d.quat);
+    const starts = d.dice!.map((x, i) => {
+      const s = diePos(d, i);
+      return { p: new THREE.Vector3(s.x, s.y, DIE / 2).applyMatrix4(m), q: dq.clone().multiply(dieQuat(x.v, x.yaw)) };
+    });
+    const sim = simulateRoll(starts, h.vel);
+    if (sim) {
+      if (!this.dispatch({ t: 'roll', d: d.id, pos: sim.pos, quat: sim.quat, dice: sim.dice, path: sim.path }).ok) return;
+      this.onThrow(d.id, from, sim.path);
+    } else {
+      const dir = new THREE.Vector2(h.vel.x, h.vel.z);
+      const o = new THREE.Vector2(d.pos[0], d.pos[2]);
+      const c = new THREE.Vector2(CENTER.x, CENTER.z);
+      const hw = MAT.w * 0.25, hd = MAT.d * 0.25;
+      let target: THREE.Vector2 | null = null;
+      if (dir.lengthSq() > 1e-6) {
+        dir.normalize();
+        // Slab intersection of the ray with the middle rectangle of the mat.
+        let t0 = -Infinity, t1 = Infinity;
+        for (const [oc, dc, lim] of [[o.x - c.x, dir.x, hw], [o.y - c.y, dir.y, hd]] as const) {
+          if (Math.abs(dc) < 1e-9) { if (Math.abs(oc) > lim) { t0 = Infinity; } continue; }
+          const a = (-lim - oc) / dc, b = (lim - oc) / dc;
+          t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b));
+        }
+        if (t1 > Math.max(t0, 0)) {
+          const a = Math.max(t0, 0);
+          target = o.clone().addScaledVector(dir, a + (t1 - a) * (0.15 + Math.random() * 0.7));
+        }
       }
-      if (t1 > Math.max(t0, 0)) {
-        const a = Math.max(t0, 0);
-        const f = 0.15 + Math.random() * 0.7;
-        target = o.clone().addScaledVector(dir, a + (t1 - a) * f);
-      }
+      target ??= new THREE.Vector2(c.x + (Math.random() - 0.5) * 2 * hw, c.y + (Math.random() - 0.5) * 2 * hd);
+      const q = new THREE.Quaternion().setFromAxisAngle(Y, Math.random() * Math.PI * 2).multiply(new THREE.Quaternion().setFromAxisAngle(X, -Math.PI / 2));
+      if (!this.dispatch({ t: 'roll', d: d.id, pos: [target.x, 0.0002, target.y], quat: [q.x, q.y, q.z, q.w] }).ok) return;
+      this.onThrow(d.id, from);
     }
-    target ??= new THREE.Vector2((Math.random() - 0.5) * 2 * hw, (Math.random() - 0.5) * 2 * hd);
-    const q = new THREE.Quaternion().setFromAxisAngle(Y, Math.random() * Math.PI * 2).multiply(new THREE.Quaternion().setFromAxisAngle(X, -Math.PI / 2));
-    if (!this.dispatch({ t: 'roll', d: d.id, pos: [target.x, 0.0002, target.y], quat: [q.x, q.y, q.z, q.w] }).ok) return;
-    this.onThrow(d.id, from);
     this.haptic(h.name, 0.5, 40);
-    this.onEvent(`dice thrown: ${d.dice!.map(x => x.v).join(' ')}`);
+    this.onEvent(`dice thrown${sim ? ' (physics)' : ''}: ${this.state.decklets[d.id]?.dice!.map(x => x.v).join(' ')}`);
   }
 
   /** Note-local u,v (0..10000) under a fingertip within `reach` of the card's plane, or null. */
