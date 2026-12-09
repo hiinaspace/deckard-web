@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CARD_H, CARD_T, CARD_W, CENTER, GRID_DZ, MAT, TABLE } from './dims';
+import { CARD_T, CENTER, GRID_DZ, MAT, TABLE, cardWH } from './dims';
 import { OneEuro3 } from './filter';
 import { COUNTER_STEP_M, DIE, diePos, itemExtents, nearestDie } from './items';
 import { dieQuat } from './itemview';
@@ -103,14 +103,15 @@ function writePose(d: Decklet, p: THREE.Vector3, q: THREE.Quaternion) {
 }
 
 export function deckletCells(d: Decklet) {
-  return d.layout.kind === 'grid' ? gridLayout(d.cards.length, d.layout.w, d.layout.h) : [];
+  return d.layout.kind === 'grid' ? gridLayout(d.cards.length, d.layout.w, d.layout.h, ...cardWH(d)) : [];
 }
 
 export function deckletExtents(d: Decklet) {
   if (d.kind) return itemExtents(d);
   const n = Math.max(d.cards.length, 1);
-  if (d.layout.kind === 'grid') return { ...gridHalfExtents(deckletCells(d)), thick: n * GRID_DZ };
-  return { hx: CARD_W / 2, hy: CARD_H / 2, thick: n * CARD_T };
+  const [w, h] = cardWH(d);
+  if (d.layout.kind === 'grid') return { ...gridHalfExtents(deckletCells(d), w, h), thick: n * GRID_DZ };
+  return { hx: w / 2, hy: h / 2, thick: n * CARD_T };
 }
 
 /** Visual (tap-rotated) local→table matrix. */
@@ -270,7 +271,7 @@ export class Interaction {
       }
       let cell = -1;
       if (d.layout.kind === 'grid') {
-        cell = gridHit(deckletCells(d), l.x, l.y, m);
+        cell = gridHit(deckletCells(d), l.x, l.y, m, ...cardWH(d));
         if (cell < 0) continue;
       }
       if (!best || dist < best.dist) best = { d: d.id, face, cell, dist };
@@ -462,7 +463,7 @@ export class Interaction {
       const singles = d.cards.length === 1 && d.layout.kind === 'stack' && tgt.cards.length === 1 && tgt.layout.kind === 'stack';
       if (this.dispatch({ t: 'merge', src: d.id, dst: tgt.id, at }).ok) {
         const w = this.fanWidth(tgt, singles);
-        if (w !== null) this.dispatch({ t: 'setLayout', d: tgt.id, layout: { kind: 'grid', w, h: tgt.layout.kind === 'grid' ? tgt.layout.h : CARD_H } });
+        if (w !== null) this.dispatch({ t: 'setLayout', d: tgt.id, layout: { kind: 'grid', w, h: tgt.layout.kind === 'grid' ? tgt.layout.h : cardWH(tgt)[1] } });
         this.haptic(h.name, 0.4, 25);
         this.onEvent(`merge ${typeof at === 'number' ? 'into spread' : at}`);
         return;
@@ -488,9 +489,10 @@ export class Interaction {
    * Returns the new width, or null to leave the layout alone.
    */
   private fanWidth(d: Decklet, singles: boolean): number | null {
-    const want = (n: number) => Math.max(CARD_W * 1.51, CARD_W * 0.8 * Math.min(n, 7));
+    const [CW, CH] = cardWH(d);
+    const want = (n: number) => Math.max(CW * 1.51, CW * 0.8 * Math.min(n, 7));
     if (singles) return want(d.cards.length);
-    if (d.layout.kind !== 'grid' || d.layout.h > CARD_H * 1.5) return null;
+    if (d.layout.kind !== 'grid' || d.layout.h > CH * 1.5) return null;
     const w = Math.max(d.layout.w, want(d.cards.length));
     return w > d.layout.w + 1e-6 ? w : null;
   }
@@ -751,7 +753,8 @@ export class Interaction {
     const width = Math.abs(span.dot(x));
     const height = Math.abs(span.dot(y));
     if (d.layout.kind !== 'grid') d.rev++;
-    d.layout = { kind: 'grid', w: width + CARD_W * 0.5, h: height + CARD_H };
+    const [CW, CH] = cardWH(d);
+    d.layout = { kind: 'grid', w: width + CW * 0.5, h: height + CH };
     d.tapped = false;
     writePose(d, mid, q);
   }

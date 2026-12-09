@@ -1,4 +1,6 @@
-import { CARD_H, CARD_W } from './dims';
+import * as dims from './dims';
+
+const CW = () => dims.CARD_W, CH = () => dims.CARD_H;
 
 export interface Cell { x: number; y: number }
 
@@ -9,7 +11,7 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
  * Order is left→right, top→bottom. Later cards overlap earlier ones, so a fan keeps
  * each card's left strip and a multi-row spread keeps each card's top (name) strip.
  */
-export function gridLayout(n: number, w: number, h: number): Cell[] {
+export function gridLayout(n: number, w: number, h: number, CARD_W = CW(), CARD_H = CH()): Cell[] {
   const out: Cell[] = [];
   if (n <= 0) return out;
   let rows = h < CARD_H * 1.25 ? 1 : Math.min(n, 1 + Math.floor((h - CARD_H) / (CARD_H * 0.28)));
@@ -24,7 +26,7 @@ export function gridLayout(n: number, w: number, h: number): Cell[] {
 }
 
 /** Topmost card under a local point, or -1. */
-export function gridHit(cells: Cell[], lx: number, ly: number, margin = 0): number {
+export function gridHit(cells: Cell[], lx: number, ly: number, margin = 0, CARD_W = CW(), CARD_H = CH()): number {
   for (let i = cells.length - 1; i >= 0; i--) {
     const c = cells[i];
     if (Math.abs(lx - c.x) <= CARD_W / 2 + margin && Math.abs(ly - c.y) <= CARD_H / 2 + margin) return i;
@@ -33,7 +35,7 @@ export function gridHit(cells: Cell[], lx: number, ly: number, margin = 0): numb
 }
 
 /** Half extents actually covered by the cards. */
-export function gridHalfExtents(cells: Cell[]) {
+export function gridHalfExtents(cells: Cell[], CARD_W = CW(), CARD_H = CH()) {
   let hx = CARD_W / 2;
   let hy = CARD_H / 2;
   for (const c of cells) {

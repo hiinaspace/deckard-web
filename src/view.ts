@@ -5,7 +5,7 @@ import type { LayerItem } from './xrlayer';
 import { buildItem, dieQuat, type ItemNode } from './itemview';
 import { DIE, diePos } from './items';
 import { PATH_HZ, pathFrames, pathPose } from './dicesim';
-import { CARD_H, CARD_SCALE, CARD_T, CARD_W, CENTER, GRID_DZ, MAT, TABLE } from './dims';
+import { CARD_H, CARD_SCALE, CARD_T, CARD_W, CENTER, GRID_DZ, MAT, TABLE, cardWH } from './dims';
 import { HANDS, type HandName } from './input';
 import { deckletCells, deckletExtents, deckletMatrix, TAP_Q, type HandRt, type Interaction } from './interaction';
 import { TUNE } from './tune';
@@ -31,19 +31,23 @@ function roundedRect(w: number, h: number, r: number) {
   return g;
 }
 
-/** Card-sized geometry for the current card scale. */
+/** Card-sized geometry for the current card scale, per card size (packs may differ from 63×88). */
 const geo = (() => {
   let scale = -1;
-  let face: THREE.BufferGeometry, hilite: THREE.BufferGeometry, unit: THREE.BufferGeometry;
-  return () => {
+  const sized = new Map<string, { face: THREE.BufferGeometry; hilite: THREE.BufferGeometry }>();
+  let unit: THREE.BufferGeometry;
+  return (d?: { size?: [number, number] }) => {
     if (scale !== CARD_SCALE) {
-      face?.dispose(); hilite?.dispose();
+      for (const g of sized.values()) { g.face.dispose(); g.hilite.dispose(); }
+      sized.clear();
       scale = CARD_SCALE;
-      face = roundedRect(CARD_W, CARD_H, 0.003 * scale);
-      hilite = roundedRect(CARD_W + 0.006, CARD_H + 0.006, 0.0045 * scale);
     }
+    const [w, h] = d ? cardWH(d) : [CARD_W, CARD_H];
+    const key = `${w},${h}`;
+    let g = sized.get(key);
+    if (!g) sized.set(key, g = { face: roundedRect(w, h, 0.003 * scale), hilite: roundedRect(w + 0.006, h + 0.006, 0.0045 * scale) });
     unit ??= roundedRect(0.063, 0.088, 0.003); // previews scale this themselves
-    return { face, hilite, unit };
+    return { ...g, unit };
   };
 })();
 
@@ -253,6 +257,7 @@ export class TableView {
     if (!hv || !node || !d) { mesh.visible = false; mesh.removeFromParent(); return; }
     if (mesh.parent !== node.group) node.group.add(mesh);
     mesh.visible = true;
+    mesh.geometry = d.kind ? geo().hilite : geo(d).hilite;
     const e = deckletExtents(d);
     if (d.kind) mesh.scale.set((2 * e.hx + 0.006) / (CARD_W + 0.006), (2 * e.hy + 0.006) / (CARD_H + 0.006), 1);
     else mesh.scale.set(1, 1, 1);
@@ -280,7 +285,7 @@ export class TableView {
     const front = (id: string) => this.tex.material(this.tex.face(def(id), state.cards[id]?.face ?? 0));
     const back = (id: string) => this.tex.material(this.tex.backFor(def(id)));
     const quad = (m: THREE.Material, z: number, flip: boolean) => {
-      const q = new THREE.Mesh(geo().face, m);
+      const q = new THREE.Mesh(geo(d).face, m);
       q.position.z = z;
       if (flip) q.rotation.y = Math.PI;
       return q;
@@ -296,7 +301,8 @@ export class TableView {
     } else {
       const thick = Math.max(n, 1) * CARD_T;
       if (n > 1) {
-        const box = new THREE.Mesh(new THREE.BoxGeometry(CARD_W * 0.985, CARD_H * 0.985, thick), EDGE_MAT);
+        const [cw, ch] = cardWH(d);
+        const box = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.985, ch * 0.985, thick), EDGE_MAT);
         box.position.z = thick / 2;
         group.add(box);
       }
@@ -488,7 +494,6 @@ export class HandsView {
     // tether back to the card it shows. Two hands previewing sit side by side, left on the left.
     const shown = ix.previews(now);
     const hU = TUNE.previewHeight;
-    const wU = hU * (0.063 / 0.088);
     // Off-headset the camera looks down at the table, so there the preview follows the full view
     // direction instead of the horizon.
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(ix.headQ);
@@ -506,6 +511,9 @@ export class HandsView {
       if (!item || !inst || !def || !src) { pn.group.visible = pn.tether.visible = pn.shown = false; pn.target = null; continue; }
       // Double-faced: the current face first (on the left), then the other.
       const faces = def.faces.length > 1 ? def.faces.map((_, i) => (inst.face + i) % def.faces.length) : [inst.face];
+      // Card shape: the pack's (hanafuda are narrower), else 63×88.
+      const aspect = def.size ? def.size[0] / def.size[1] : 0.063 / 0.088;
+      const wU = hU * aspect;
       const n = src.layout.kind === 'grid' ? 1 : src.cards.length;
       const key = `${item.card}|${inst.face}|${n}|${hU}`;
       if (pn.key !== key) {
@@ -517,7 +525,7 @@ export class HandsView {
         faces.forEach((f, i) => {
           const m = new THREE.Mesh(geo().unit, this.tex.flat(this.tex.face(def, f, true)));
           m.renderOrder = 20;
-          m.scale.setScalar(hU / 0.088);
+          m.scale.set((hU / 0.088) * aspect / (0.063 / 0.088), hU / 0.088, 1);
           if (sideways) m.rotation.z = -Math.PI / 2;
           m.position.x = (i - (faces.length - 1) / 2) * cellW * 1.04;
           pn.faces.add(m);

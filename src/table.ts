@@ -6,7 +6,11 @@ import * as THREE from 'three';
 // interaction layer, then committed with a `place` or `setLayout` op on release.
 
 export interface FaceDef { name: string; img?: string; imgLarge?: string }
-export interface CardDef { key: string; name: string; layout: string; faces: FaceDef[]; /** Back image URL (Scryfall); none = the Deckard back. */ back?: string }
+export interface CardDef {
+  key: string; name: string; layout: string; faces: FaceDef[];
+  /** Back image URL (Scryfall, or a pack's); none = the Deckard back. */ back?: string;
+  /** Card size in metres at scale 1 (a pack's); none = 63×88 mm. */ size?: [number, number];
+}
 /** `owner`: the seat whose deck the card came from (absent = seat 0). Cards of different owners never merge. */
 export interface CardInst { id: string; def: string; face: number; owner?: number }
 export type Layout = { kind: 'stack' } | { kind: 'grid'; w: number; h: number };
@@ -39,6 +43,8 @@ export interface Decklet {
   pos: [number, number, number];
   quat: [number, number, number, number];
   tabled: boolean;
+  /** Card size (m, at scale 1) when not 63×88 mm; set from the deck's defs, kept by draws. */
+  size?: [number, number];
   /** Bumped on structural change so views know to rebuild. */
   rev: number;
 }
@@ -158,6 +164,8 @@ export function apply(s: TableState, op: Op): Result {
       if (op.shuffle) shuffleInPlace(s, ids);
       const id = nextId(s, 'd');
       s.decklets[id] = { id, cards: ids, faceUp: op.faceUp, tapped: false, layout: { kind: 'stack' }, pos: op.pos, quat: op.quat, tabled: op.tabled, rev: 0 };
+      const size = s.defs[s.cards[ids[0]].def].size;
+      if (size) s.decklets[id].size = [...size];
       return { ok: true, created: id };
     }
     case 'draw': {
@@ -167,6 +175,7 @@ export function apply(s: TableState, op: Op): Result {
       const id = nextId(s, 'd');
       // A drawn card keeps the source's facing: from a face-down deck it comes off face-down.
       s.decklets[id] = { id, cards: [card], faceUp: src.faceUp, tapped: false, layout: { kind: 'stack' }, pos: [...src.pos], quat: [...src.quat], tabled: false, rev: 0 };
+      if (src.size) s.decklets[id].size = [...src.size];
       if (!src.cards.length) delete s.decklets[src.id];
       else {
         src.rev++;
@@ -199,6 +208,7 @@ export function apply(s: TableState, op: Op): Result {
       }
       const a = ownerOf(s, src), b = ownerOf(s, dst);
       if (a !== null && b !== null && a !== b) return { ok: false, why: "another player's cards" };
+      if (String(src.size ?? '') !== String(dst.size ?? '')) return { ok: false, why: 'cards of another size' };
       const moving = src.faceUp === dst.faceUp ? src.cards : [...src.cards].reverse();
       dst.cards.splice(index(dst, op.at, true), 0, ...moving);
       delete s.decklets[src.id];

@@ -147,6 +147,11 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, x: number, y: number,
 // Placeholders are drawn at the size of the image that will replace them (Scryfall large and png),
 // so the texture keeps its size when the download lands.
 const SIZES = { N: [672, 936], L: [745, 1040] } as const;
+/** Texture size for a card: the standard height, the card's own width (packs may be narrower). */
+const texSize = (def: CardDef | undefined, s: 'N' | 'L'): [number, number] => {
+  const [w, h] = SIZES[s];
+  return def?.size ? [Math.round(h * def.size[0] / def.size[1]), h] : [w, h];
+};
 
 function faceCanvas(name: string, sub: string, [w, h]: readonly [number, number]) {
   const c = document.createElement('canvas');
@@ -264,7 +269,7 @@ export class Textures {
     const key = `${def.key}|${face}|${url ? size : 'P'}`;
     let t = this.cache.get(key);
     if (t) return t;
-    const canvas = faceCanvas(f.name, def.faces.length > 1 ? `${def.layout} · face ${face + 1}/${def.faces.length}` : def.layout, SIZES[size]);
+    const canvas = faceCanvas(f.name, def.faces.length > 1 ? `${def.layout} · face ${face + 1}/${def.faces.length}` : def.layout, texSize(def, size));
     t = this.prep(new THREE.CanvasTexture(canvas));
     this.cache.set(key, t);
     if (url && this.network) this.loadInto(canvas, t, url);
@@ -281,7 +286,7 @@ export class Textures {
     const key = `back|${url}`;
     let t = this.cache.get(key);
     if (t) return t;
-    const [w, h] = SIZES.N;
+    const [w, h] = texSize(def, 'N');
     const canvas = document.createElement('canvas');
     canvas.width = w; canvas.height = h;
     canvas.getContext('2d')!.drawImage(backCanvas(), 0, 0, w, h);

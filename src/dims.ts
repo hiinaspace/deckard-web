@@ -18,6 +18,11 @@ export const MAT = { w: 0.7, d: 0.72 };
 /** One player's deck spots (left pile, right library), as seen from their seat. */
 export const DECK_X = 0.225;
 
+/** Card width and height (m, at the current card scale) for a decklet: its pack's size, else Magic's. */
+export function cardWH(d: { size?: [number, number] }): [number, number] {
+  return d.size ? [d.size[0] * CARD_SCALE, d.size[1] * CARD_SCALE] : [CARD_W, CARD_H];
+}
+
 export function setCardScale(s: number) {
   CARD_SCALE = s;
   CARD_W = BASE_W * s;

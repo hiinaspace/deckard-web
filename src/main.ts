@@ -742,6 +742,7 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   loadHanafuda: () => loadHanafuda(),
   hanafudaKeys: () => hanafudaDeck().deck,
   loads: () => ({ ...tex.loads }),
+  decklet: (id: string) => structuredClone(state.decklets[id] ?? null),
   restMismatch: () => restMismatch(),
   tablePose: () => ({ pos: userRoot.position.toArray(), yaw: userRoot.rotation.y, ghost: ghost.visible ? { pos: ghost.position.toArray(), yaw: ghost.rotation.y } : null }),
   stroke: () => ix.stroke,

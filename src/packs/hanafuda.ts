@@ -20,6 +20,8 @@ const MONTHS: [string, string, [string, string][]][] = [
 ];
 
 const BASE = 'packs/hanafuda/';
+/** The art's shape (512×839) at Magic's height, so the two play at the same scale; real hanafuda are smaller (about 32×53 mm). */
+const SIZE: [number, number] = [0.088 * 512 / 839, 0.088];
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 export function hanafudaDeck(): { defs: CardDef[]; deck: string[] } {
@@ -27,7 +29,7 @@ export function hanafudaDeck(): { defs: CardDef[]; deck: string[] } {
   for (const [month, plant, cards] of MONTHS) {
     for (const [kind, title] of cards) {
       const img = `${BASE}${month}-${kind}.svg`;
-      defs.push({ key: `hanafuda:${month}-${kind}`, name: `${title} · ${cap(month)} (${plant})`, layout: 'hanafuda', faces: [{ name: title, img, imgLarge: img }], back: `${BASE}card-back.svg` });
+      defs.push({ key: `hanafuda:${month}-${kind}`, name: `${title} · ${cap(month)} (${plant})`, layout: 'hanafuda', faces: [{ name: title, img, imgLarge: img }], back: `${BASE}card-back.svg`, size: SIZE });
     }
   }
   return { defs, deck: defs.map(d => d.key) };
