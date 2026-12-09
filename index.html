@@ -16,6 +16,7 @@
     button:disabled { opacity: 0.5; cursor: default; }
     #vr { background: #2f6f4f; border-color: #3f8f66; font-weight: 600; }
     .row { display: flex; gap: 6px; flex-wrap: wrap; }
+    #source { flex: 1; min-width: 0; }
     #status { margin-top: 8px; color: #b9c2cf; min-height: 1.4em; }
     details { margin-top: 8px; color: #b9c2cf; }
     .sizes { margin-top: 8px; display: grid; gap: 4px; color: #b9c2cf; }
@@ -28,7 +29,8 @@
   <div id="panel">
     <header><h1>Deckard</h1><div class="row"><button id="vr" disabled>Checking VR…</button><button id="hide">–</button></div></header>
     <textarea id="deck" spellcheck="false" aria-label="Decklist"></textarea>
-    <div class="row"><button id="load">Load decklist</button><button id="fixture">Offline test deck</button><button id="hanafuda">Hanafuda</button><button id="clear">Clear table</button></div>
+    <div class="row"><button id="load">Load decklist</button><button id="fixture">Offline test deck</button><button id="hanafuda">Hanafuda</button><button id="sampler">Checkers</button><button id="loadPack" title="A Deckard pack .zip (or drop one on the page)">Load pack…</button><input id="packFile" type="file" accept=".zip" hidden><button id="playingCards" title="Standard playing cards, from Card Game Simulator">Playing cards</button><button id="clear">Clear table</button></div>
+    <div class="row"><input id="source" type="url" placeholder="Cards from: Scryfall (Magic), or a pack.json / cgs.json URL" aria-label="Card source URL"><button id="openSource">Open</button></div>
     <div id="status"></div>
     <div class="row"><button id="hostOnline">Host online</button><button id="mirror">Mirror match</button></div>
     <div id="net"></div>

@@ -15,15 +15,18 @@ export const COUNTER_STEP_M = 0.02;
 const SLOTS: [number, number][] = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
 
 /** Decklet-local centre of die i (on the XY plane; the die sits on z = 0..DIE). */
-export function dieSlot(i: number) {
+export function dieSlot(i: number, pitch = DIE_PITCH) {
   const [c, r] = SLOTS[i] ?? [0, 0];
-  return { x: c * DIE_PITCH, y: r * DIE_PITCH };
+  return { x: c * pitch, y: r * pitch };
 }
+
+/** Footprint and height of one die or piece in a dice decklet. */
+export const pieceSize = (d: Decklet) => d.piece ? { foot: d.piece.foot, h: d.piece.h } : { foot: DIE, h: DIE };
 
 /** Where die i sits in its decklet: where it came to rest after a throw, else its grid slot. */
 export function diePos(d: Decklet, i: number) {
   const at = d.dice?.[i]?.at;
-  return at ? { x: at[0], y: at[1] } : dieSlot(i);
+  return at ? { x: at[0], y: at[1] } : dieSlot(i, d.piece ? d.piece.foot * 1.15 : DIE_PITCH);
 }
 
 export function itemExtents(d: Decklet): { hx: number; hy: number; thick: number } {
@@ -32,9 +35,10 @@ export function itemExtents(d: Decklet): { hx: number; hy: number; thick: number
     case 'counter': return { hx: COUNTER_R, hy: COUNTER_R, thick: COUNTER_T };
     case 'note': return { hx: d.note!.w / 2, hy: d.note!.h / 2, thick: 0.0006 };
     case 'dice': {
-      let hx = DIE / 2, hy = DIE / 2;
-      d.dice!.forEach((_, i) => { const s = diePos(d, i); hx = Math.max(hx, Math.abs(s.x) + DIE / 2); hy = Math.max(hy, Math.abs(s.y) + DIE / 2); });
-      return { hx, hy, thick: DIE };
+      const { foot, h } = pieceSize(d);
+      let hx = foot / 2, hy = foot / 2;
+      d.dice!.forEach((_, i) => { const s = diePos(d, i); hx = Math.max(hx, Math.abs(s.x) + foot / 2); hy = Math.max(hy, Math.abs(s.y) + foot / 2); });
+      return { hx, hy, thick: h };
     }
     default: return { hx: 0.01, hy: 0.01, thick: 0.001 };
   }

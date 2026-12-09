@@ -71,5 +71,14 @@ with or endorsed by either. Code is public domain (Unlicense).
 
 Table, playmat and floor textures are CC0 from Poly Haven; see `public/textures/LICENSE.md`.
 
-Hanafuda art (the *Hanafuda* button: a 48-card deck for koi-koi) is the Wikimedia Commons SVG set
-by Louie Mantia, すけじょ and Spenĉjo, CC BY-SA 4.0; see `public/packs/hanafuda/LICENSE.md`.
+## Other games: packs and card sources
+
+Besides Magic decklists (Scryfall), Deckard opens:
+- **Packs**: a `pack.json` with card art, card size, decks and board-game pieces (`.glb` meshes or
+  simple shapes with the orientations they rest in), hosted or as a `.zip`. Format: `docs/packs.md`.
+  Built in: *Hanafuda* (48 cards for koi-koi) and *Checkers* (a board, men and pawns).
+- **Card Game Simulator games** (`cgs.json`): another game's cards, images and decks from its own
+  site. *Playing cards* opens CGS's standard deck.
+
+Hanafuda art is the Wikimedia Commons SVG set by Louie Mantia, すけじょ and Spenĉjo, CC BY-SA 4.0;
+see `public/packs/hanafuda/LICENSE.md`. The sampler's meshes come from `tools/make-sampler.py`.

@@ -3,6 +3,7 @@ import type { Textures } from './cards';
 import { velvetMaterial, woodMaterial } from './surfaces';
 import type { LayerItem } from './xrlayer';
 import { buildItem, dieQuat, type ItemNode } from './itemview';
+import { pieceGen } from './pieces';
 import { DIE, diePos } from './items';
 import { PATH_HZ, pathFrames, pathPose } from './dicesim';
 import { CARD_H, CARD_SCALE, CARD_T, CARD_W, CENTER, GRID_DZ, MAT, TABLE, cardWH } from './dims';
@@ -55,7 +56,7 @@ const geo = (() => {
 // Filamented PBR with image-based light). The scene environment supplies the reflections.
 const EDGE_MAT = new THREE.MeshStandardMaterial({ color: 0xe9e4d8, roughness: 0.85 });
 
-interface Node { group: THREE.Group; rev: number; kind: string; n: number; scale: number; cardMeshes: THREE.Object3D[]; item?: ItemNode }
+interface Node { gen?: number; group: THREE.Group; rev: number; kind: string; n: number; scale: number; cardMeshes: THREE.Object3D[]; item?: ItemNode }
 
 /** A thrown dice decklet in flight: from its release pose, spinning each die down to its face. */
 interface Flight { from: { p: THREE.Vector3; q: THREE.Quaternion }; t0: number; axes: THREE.Vector3[]; spins: number[]; scatter: THREE.Vector2[]; phase: number[]; /** Recorded physics flight (dicesim), replayed instead of the scripted arc. */ path?: number[] }
@@ -65,6 +66,13 @@ const FLIGHT_S = 0.45, SETTLE_S = 1.1, LAND_AT = 0.7, BOUNCES = 3, BOUNCE_M = 0.
 export class TableView {
   readonly root = new THREE.Group();
   private nodes = new Map<string, Node>();
+
+  /** The die or piece meshes of a dice decklet, as last built. */
+  itemMeshes(id: string): THREE.Object3D[] {
+    const n = this.nodes.get(id);
+    n?.group.updateWorldMatrix(true, true);
+    return n?.item?.dice ?? [];
+  }
   private hilites: Record<HandName, THREE.Mesh>;
 
   constructor(private tex: Textures) {
@@ -123,7 +131,7 @@ export class TableView {
     for (const d of Object.values(state.decklets)) {
       let node = this.nodes.get(d.id);
       const kind = `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`;
-      if (!node || node.rev !== d.rev || node.kind !== kind || node.n !== d.cards.length || node.scale !== CARD_SCALE) {
+      if (!node || node.rev !== d.rev || node.kind !== kind || node.n !== d.cards.length || node.scale !== CARD_SCALE || (d.piece && node.gen !== pieceGen)) {
         if (node) { this.root.remove(node.group); node.item?.dispose(); }
         node = this.build(state, d);
         this.nodes.set(d.id, node);
@@ -276,8 +284,8 @@ export class TableView {
 
   private build(state: TableState, d: Decklet): Node {
     if (d.kind) {
-      const item = buildItem(d);
-      return { group: item.group, rev: d.rev, kind: `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`, n: d.cards.length, scale: CARD_SCALE, cardMeshes: [], item };
+      const item = buildItem(d, d.piece && state.pieces?.[d.piece.key]);
+      return { gen: pieceGen, group: item.group, rev: d.rev, kind: `${d.layout.kind}${d.faceUp ? 'U' : 'D'}`, n: d.cards.length, scale: CARD_SCALE, cardMeshes: [], item };
     }
     const group = new THREE.Group();
     const cardMeshes: THREE.Object3D[] = [];
@@ -438,6 +446,7 @@ export class HandsView {
 
   /** While true (XR with quad layers), preview faces are drawn by the compositor, not meshes. */
   layersActive = false;
+
 
   /** The shown previews, for QuadPreview: content, size and world pose. */
   layerItems(root: THREE.Matrix4): LayerItem[] {

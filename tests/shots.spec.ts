@@ -139,9 +139,8 @@ test('hanafuda', async ({ page }) => {
   await page.waitForFunction(() => '__deckard' in window);
   const d = (fn: string, ...a: unknown[]) => page.evaluate(([fn, a]) => (window as any).__deckard[fn as string](...(a as unknown[])), [fn, a] as const);
   await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
-  await d('loadHanafuda');
+  const keys = (await d('openPack', 'packs/hanafuda/pack.json') as { keys: string[] }).keys.slice().sort();
   // Eight face-up between the players, spread in a row (the koi-koi field), from the same art.
-  const keys = await d('hanafudaKeys') as string[];
   const field = keys.filter((_, i) => i % 6 === 0);
   const r = await d('dispatch', { t: 'spawn', defs: [], deck: field, faceUp: true, pos: [0, 0.0002, -0.12], quat: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], tabled: true }) as { created?: string };
   await d('dispatch', { t: 'setLayout', d: r.created, layout: { kind: 'grid', w: 0.62, h: 0.1 } });
@@ -153,4 +152,22 @@ test('hanafuda', async ({ page }) => {
   await d('hand', 'right', { tip: [0.08, 0.02, -0.12] });
   for (let i = 0; i < 10; i++) await d('frames', 8);
   await page.screenshot({ path: 'shots/11b-hanafuda-preview.png' });
+});
+
+test('checkers', async ({ page }) => {
+  await page.goto('/?test');
+  await page.waitForFunction(() => '__deckard' in window);
+  const d = (fn: string, ...a: unknown[]) => page.evaluate(([fn, a]) => (window as any).__deckard[fn as string](...(a as unknown[])), [fn, a] as const);
+  await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
+  await d('openPack', 'packs/sampler/pack.json');
+  // A knocked-over pawn (its second rest: lying on its side), and red men on the board.
+  const T = [-Math.SQRT1_2, 0, 0, Math.SQRT1_2];
+  await d('dispatch', { t: 'spawnPieces', def: await d('pieceDef', 'sampler:pawn'), n: 1, rest: 1, pos: [0.2, 0.0002, 0.03], quat: T, tabled: true });
+  const red = await d('pieceDef', 'sampler:red'), black = await d('pieceDef', 'sampler:black');
+  for (const [c, r] of [[1, 0], [3, 0], [5, 0], [2, 1], [6, 1]]) await d('dispatch', { t: 'spawnPieces', def: red, n: 1, pos: [-0.14 + c * 0.04, 0.0122, -0.18 + 0.14 - r * 0.04], quat: T, tabled: true });
+  for (const [c, r] of [[0, 7], [2, 7], [4, 6], [7, 6]]) await d('dispatch', { t: 'spawnPieces', def: black, n: 1, rest: c === 4 ? 1 : 0, pos: [-0.14 + c * 0.04, 0.0122, -0.18 + 0.14 - r * 0.04], quat: T, tabled: true });
+  await d('hand', 'right', { tip: [0.45, 0.3, 0.4] });
+  await d('hand', 'left', { tip: [-0.45, 0.3, 0.4] });
+  for (let i = 0; i < 10; i++) await d('frames', 8);
+  await page.screenshot({ path: 'shots/12-checkers.png' });
 });

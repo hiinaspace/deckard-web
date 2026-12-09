@@ -199,7 +199,8 @@ async function svgImage(blob: Blob): Promise<HTMLImageElement> {
 
 /** Fetch an image through the Cache API (when the page is a secure context) and decode it. */
 async function fetchImage(url: string): Promise<{ img: ImageBitmap | HTMLImageElement; cached: boolean }> {
-  const store = 'caches' in self ? await caches.open(IMAGE_CACHE).catch(() => null) : null;
+  // Only http(s) responses can be cached (a zipped pack's art is blob: URLs).
+  const store = 'caches' in self && /^https?:/.test(url) ? await caches.open(IMAGE_CACHE).catch(() => null) : null;
   let res = await store?.match(url);
   const cached = !!res;
   if (!res) {

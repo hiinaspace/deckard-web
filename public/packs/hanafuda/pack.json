@@ -1,0 +1,311 @@
+{
+ "format": "deckard-pack/1",
+ "id": "hanafuda",
+ "name": "Hanafuda",
+ "license": "CC BY-SA 4.0",
+ "credit": "Art: Louie Mantia, すけじょ, Spenĉjo (Wikimedia Commons). See LICENSE.md.",
+ "cardSize": [
+  53.7,
+  88
+ ],
+ "back": "card-back.svg",
+ "cards": [
+  {
+   "id": "january-hikari",
+   "name": "Crane and Sun (bright) · January (Pine)",
+   "img": "january-hikari.svg"
+  },
+  {
+   "id": "january-tanzaku",
+   "name": "Poetry Ribbon · January (Pine)",
+   "img": "january-tanzaku.svg"
+  },
+  {
+   "id": "january-kasu-1",
+   "name": "Pine · January (Pine)",
+   "img": "january-kasu-1.svg"
+  },
+  {
+   "id": "january-kasu-2",
+   "name": "Pine · January (Pine)",
+   "img": "january-kasu-2.svg"
+  },
+  {
+   "id": "february-tane",
+   "name": "Bush Warbler · February (Plum)",
+   "img": "february-tane.svg"
+  },
+  {
+   "id": "february-tanzaku",
+   "name": "Poetry Ribbon · February (Plum)",
+   "img": "february-tanzaku.svg"
+  },
+  {
+   "id": "february-kasu-1",
+   "name": "Plum · February (Plum)",
+   "img": "february-kasu-1.svg"
+  },
+  {
+   "id": "february-kasu-2",
+   "name": "Plum · February (Plum)",
+   "img": "february-kasu-2.svg"
+  },
+  {
+   "id": "march-hikari",
+   "name": "Curtain (bright) · March (Cherry)",
+   "img": "march-hikari.svg"
+  },
+  {
+   "id": "march-tanzaku",
+   "name": "Poetry Ribbon · March (Cherry)",
+   "img": "march-tanzaku.svg"
+  },
+  {
+   "id": "march-kasu-1",
+   "name": "Cherry · March (Cherry)",
+   "img": "march-kasu-1.svg"
+  },
+  {
+   "id": "march-kasu-2",
+   "name": "Cherry · March (Cherry)",
+   "img": "march-kasu-2.svg"
+  },
+  {
+   "id": "april-tane",
+   "name": "Cuckoo · April (Wisteria)",
+   "img": "april-tane.svg"
+  },
+  {
+   "id": "april-tanzaku",
+   "name": "Red Ribbon · April (Wisteria)",
+   "img": "april-tanzaku.svg"
+  },
+  {
+   "id": "april-kasu-1",
+   "name": "Wisteria · April (Wisteria)",
+   "img": "april-kasu-1.svg"
+  },
+  {
+   "id": "april-kasu-2",
+   "name": "Wisteria · April (Wisteria)",
+   "img": "april-kasu-2.svg"
+  },
+  {
+   "id": "may-tane",
+   "name": "Eight-plank Bridge · May (Iris)",
+   "img": "may-tane.svg"
+  },
+  {
+   "id": "may-tanzaku",
+   "name": "Red Ribbon · May (Iris)",
+   "img": "may-tanzaku.svg"
+  },
+  {
+   "id": "may-kasu-1",
+   "name": "Iris · May (Iris)",
+   "img": "may-kasu-1.svg"
+  },
+  {
+   "id": "may-kasu-2",
+   "name": "Iris · May (Iris)",
+   "img": "may-kasu-2.svg"
+  },
+  {
+   "id": "june-tane",
+   "name": "Butterflies · June (Peony)",
+   "img": "june-tane.svg"
+  },
+  {
+   "id": "june-tanzaku",
+   "name": "Blue Ribbon · June (Peony)",
+   "img": "june-tanzaku.svg"
+  },
+  {
+   "id": "june-kasu-1",
+   "name": "Peony · June (Peony)",
+   "img": "june-kasu-1.svg"
+  },
+  {
+   "id": "june-kasu-2",
+   "name": "Peony · June (Peony)",
+   "img": "june-kasu-2.svg"
+  },
+  {
+   "id": "july-tane",
+   "name": "Boar · July (Bush Clover)",
+   "img": "july-tane.svg"
+  },
+  {
+   "id": "july-tanzaku",
+   "name": "Red Ribbon · July (Bush Clover)",
+   "img": "july-tanzaku.svg"
+  },
+  {
+   "id": "july-kasu-1",
+   "name": "Bush Clover · July (Bush Clover)",
+   "img": "july-kasu-1.svg"
+  },
+  {
+   "id": "july-kasu-2",
+   "name": "Bush Clover · July (Bush Clover)",
+   "img": "july-kasu-2.svg"
+  },
+  {
+   "id": "august-hikari",
+   "name": "Full Moon (bright) · August (Susuki Grass)",
+   "img": "august-hikari.svg"
+  },
+  {
+   "id": "august-tane",
+   "name": "Geese · August (Susuki Grass)",
+   "img": "august-tane.svg"
+  },
+  {
+   "id": "august-kasu-1",
+   "name": "Susuki Grass · August (Susuki Grass)",
+   "img": "august-kasu-1.svg"
+  },
+  {
+   "id": "august-kasu-2",
+   "name": "Susuki Grass · August (Susuki Grass)",
+   "img": "august-kasu-2.svg"
+  },
+  {
+   "id": "september-tane",
+   "name": "Sake Cup · September (Chrysanthemum)",
+   "img": "september-tane.svg"
+  },
+  {
+   "id": "september-tanzaku",
+   "name": "Blue Ribbon · September (Chrysanthemum)",
+   "img": "september-tanzaku.svg"
+  },
+  {
+   "id": "september-kasu-1",
+   "name": "Chrysanthemum · September (Chrysanthemum)",
+   "img": "september-kasu-1.svg"
+  },
+  {
+   "id": "september-kasu-2",
+   "name": "Chrysanthemum · September (Chrysanthemum)",
+   "img": "september-kasu-2.svg"
+  },
+  {
+   "id": "october-tane",
+   "name": "Deer · October (Maple)",
+   "img": "october-tane.svg"
+  },
+  {
+   "id": "october-tanzaku",
+   "name": "Blue Ribbon · October (Maple)",
+   "img": "october-tanzaku.svg"
+  },
+  {
+   "id": "october-kasu-1",
+   "name": "Maple · October (Maple)",
+   "img": "october-kasu-1.svg"
+  },
+  {
+   "id": "october-kasu-2",
+   "name": "Maple · October (Maple)",
+   "img": "october-kasu-2.svg"
+  },
+  {
+   "id": "november-hikari",
+   "name": "Rain Man (bright) · November (Willow)",
+   "img": "november-hikari.svg"
+  },
+  {
+   "id": "november-tane",
+   "name": "Swallow · November (Willow)",
+   "img": "november-tane.svg"
+  },
+  {
+   "id": "november-tanzaku",
+   "name": "Red Ribbon · November (Willow)",
+   "img": "november-tanzaku.svg"
+  },
+  {
+   "id": "november-kasu",
+   "name": "Lightning · November (Willow)",
+   "img": "november-kasu.svg"
+  },
+  {
+   "id": "december-hikari",
+   "name": "Phoenix (bright) · December (Paulownia)",
+   "img": "december-hikari.svg"
+  },
+  {
+   "id": "december-kasu-1",
+   "name": "Paulownia · December (Paulownia)",
+   "img": "december-kasu-1.svg"
+  },
+  {
+   "id": "december-kasu-2",
+   "name": "Paulownia · December (Paulownia)",
+   "img": "december-kasu-2.svg"
+  },
+  {
+   "id": "december-kasu-3",
+   "name": "Paulownia · December (Paulownia)",
+   "img": "december-kasu-3.svg"
+  }
+ ],
+ "decks": [
+  {
+   "name": "Hanafuda (koi-koi)",
+   "cards": [
+    "january-hikari",
+    "january-tanzaku",
+    "january-kasu-1",
+    "january-kasu-2",
+    "february-tane",
+    "february-tanzaku",
+    "february-kasu-1",
+    "february-kasu-2",
+    "march-hikari",
+    "march-tanzaku",
+    "march-kasu-1",
+    "march-kasu-2",
+    "april-tane",
+    "april-tanzaku",
+    "april-kasu-1",
+    "april-kasu-2",
+    "may-tane",
+    "may-tanzaku",
+    "may-kasu-1",
+    "may-kasu-2",
+    "june-tane",
+    "june-tanzaku",
+    "june-kasu-1",
+    "june-kasu-2",
+    "july-tane",
+    "july-tanzaku",
+    "july-kasu-1",
+    "july-kasu-2",
+    "august-hikari",
+    "august-tane",
+    "august-kasu-1",
+    "august-kasu-2",
+    "september-tane",
+    "september-tanzaku",
+    "september-kasu-1",
+    "september-kasu-2",
+    "october-tane",
+    "october-tanzaku",
+    "october-kasu-1",
+    "october-kasu-2",
+    "november-hikari",
+    "november-tane",
+    "november-tanzaku",
+    "november-kasu",
+    "december-hikari",
+    "december-kasu-1",
+    "december-kasu-2",
+    "december-kasu-3"
+   ],
+   "faceUp": false,
+   "shuffle": true
+  }
+ ]
+}

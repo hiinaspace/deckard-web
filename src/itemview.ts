@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { BAG, COUNTER_R, COUNTER_T, DIE, diePos } from './items';
-import type { Decklet } from './table';
+import type { Decklet, PieceDef } from './table';
+import { pieceObject } from './pieces';
 
 // Meshes for bags, counters, dice and notecards. Each decklet is drawn in its local frame
 // (+Z is its top face), like the card nodes in view.ts.
@@ -130,14 +131,24 @@ function noteTexture(d: Decklet) {
 
 // ---- build ---------------------------------------------------------------------------
 
-export interface ItemNode { group: THREE.Group; dice: THREE.Mesh[]; dispose: () => void }
+export interface ItemNode { group: THREE.Group; dice: THREE.Object3D[]; dispose: () => void }
 
-export function buildItem(d: Decklet): ItemNode {
+/** `piece`: the def for a group of pack pieces (else they're d6s). */
+export function buildItem(d: Decklet, piece?: PieceDef): ItemNode {
   const group = new THREE.Group();
-  const dice: THREE.Mesh[] = [];
+  const dice: THREE.Object3D[] = [];
   let dispose = () => {};
   switch (d.kind) {
     case 'dice': {
+      if (d.piece && piece) {
+        d.dice!.forEach((x, i) => {
+          const m = pieceObject(piece, x.v, x.yaw);
+          const s = diePos(d, i);
+          m.position.set(s.x, s.y, 0);
+          group.add(m); dice.push(m);
+        });
+        break;
+      }
       const { mats, geo } = dieAssets();
       d.dice!.forEach((x, i) => {
         const m = new THREE.Mesh(geo, mats);

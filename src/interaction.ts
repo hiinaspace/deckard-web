@@ -449,14 +449,14 @@ export class Interaction {
     if (this.counterAdj?.d === d.id) this.counterAdj = null;
     if (this.stroke?.d === d.id) this.stroke = null;
     const bag = hv && this.state.decklets[hv.d];
-    if (bag?.kind === 'bag' && bag.bag === d.kind) {
+    if (bag?.kind === 'bag' && bag.bag === d.kind && !d.piece) {
       // Back in its bag: gone.
       this.dispatch({ t: 'remove', d: d.id });
       this.haptic(h.name, 0.35, 25);
       this.onEvent(`${d.kind} returned`);
       return;
     }
-    if (d.kind === 'dice' && !hv && !h.touching && h.vel.length() > TUNE.throwSpeed) { this.throwDice(h, d); return; }
+    if (d.kind === 'dice' && !d.piece && !hv && !h.touching && h.vel.length() > TUNE.throwSpeed) { this.throwDice(h, d); return; }
     if (hv) {
       const tgt = this.state.decklets[hv.d];
       const at: Where = tgt.layout.kind === 'grid' && hv.cell >= 0 ? hv.cell : tgt.tabled ? 'top' : hv.face;

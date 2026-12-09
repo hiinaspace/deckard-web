@@ -15,8 +15,8 @@ export interface MenuItem {
   dim?: () => boolean;
 }
 
-const W = 0.17, H = 0.269; // panel size in metres
-const CW = 544, CH = 860; // canvas pixels (3.2 px/mm)
+const W = 0.17, H = 0.295; // panel size in metres
+const CW = 544, CH = 942; // canvas pixels (3.2 px/mm)
 const PAD = 18, ROW = 72, GAP = 10, TITLE = 64;
 
 interface Btn { item: MenuItem; x: number; y: number; w: number; h: number }

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { floorMaterial } from './surfaces';
 import { QuadPreview } from './xrlayer';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { cardBias, cardSS, fixtureDecks, parseDeck, resolveDeck, SAMPLE_DECK, Textures } from './cards';
+import { cardBias, cardSS, fixtureDecks, parseDeck, SAMPLE_DECK, Textures } from './cards';
 import { CENTER, DECK_X, MAT, setCardScale } from './dims';
 import { FlatInput } from './flat';
 import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend, type InputFrame } from './input';
@@ -15,7 +15,8 @@ import { DebugView, type LogEntry } from './debug';
 import { WristMenu } from './menu';
 import { Sound, type SoundKind } from './sound';
 import { Avatars } from './net/avatars';
-import { hanafudaDeck } from './packs/hanafuda';
+import { loadPackUrl, loadPackZip, type Pack } from './packs/pack';
+import { cgsSource, scryfall, type CardSource } from './sources';
 import { physicsReady, preloadPhysics, restMismatch } from './dicesim';
 import { localLinks } from './net/link';
 import { Mirror, poseOf } from './net/mirror';
@@ -144,7 +145,8 @@ const menu = new WristMenu([
   { label: () => 'Preview +', act: () => sizes.nudge('preview', 0.1) },
   { label: () => 'Load decklist', act: () => void loadDeck(deckText.value) },
   { label: () => 'Offline deck', act: () => loadFixture() },
-  { label: () => 'Hanafuda', act: () => loadHanafuda() },
+  { label: () => 'Hanafuda', act: () => void openPack(HANAFUDA) },
+  { label: () => 'Checkers', act: () => void openPack(SAMPLER) },
   {
     label: () => (clearIsArmed() ? 'Press again to clear' : 'Clear table'),
     act: () => {
@@ -412,23 +414,87 @@ async function loadDeck(text: string) {
   const lines = parseDeck(text);
   if (!lines.length) { status('No cards in that list.'); return; }
   try {
-    const { defs, deck, missing } = await resolveDeck(lines, status);
+    const { defs, deck, missing } = await source.resolve(lines, status);
     if (!deck.length) { status(`Nothing found. Missing: ${missing.join(', ')}`); return; }
     // At a shared table a deck joins it; alone, it replaces the table.
     if (!sync?.peers().length && sync?.role !== 'guest') { newTable(); spawnKit(); }
     spawnDeck(defs, deck, DECK_X, false, true);
-    status(`Loaded ${deck.length} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}. Library is face-down on the right.`);
+    status(`Loaded ${deck.length} ${source.name} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}. Library is face-down on the right.${source.credit && source !== scryfall ? ` ${source.credit}` : ''}`);
   } catch (error) {
     status(`Deck load failed: ${error}`);
   }
 }
 
-/** A shuffled hanafuda deck (koi-koi), face-down on my right; alone, on a fresh table. */
-function loadHanafuda() {
-  const { defs, deck } = hanafudaDeck();
+const HANAFUDA = 'packs/hanafuda/pack.json', SAMPLER = 'packs/sampler/pack.json';
+const PLAYING_CARDS = 'https://www.cardgamesimulator.com/games/Standard/cgs.json';
+
+/** Where "Load decklist" finds cards: Scryfall, or a Card Game Simulator game opened by URL. */
+let source: CardSource = scryfall;
+
+/**
+ * Open a URL: a Deckard pack.json goes on the table; a Card Game Simulator game (cgs.json)
+ * becomes the card source for decklists, and its first ready-made deck is loaded.
+ */
+async function openUrl(url: string) {
+  url = url.trim();
+  if (!url || /^scryfall$/i.test(url)) { source = scryfall; sourceInput.value = ''; status('Decklists load Magic cards from Scryfall.'); return; }
+  if (/pack\.json(\?|#|$)/i.test(url)) { await openPack(url); return; }
+  status('Opening game…');
+  try {
+    const s = await cgsSource(url);
+    source = s;
+    sourceInput.value = url;
+    const decks = await s.decks();
+    if (decks.length) {
+      deckText.value = decks[0].text;
+      await loadDeck(decks[0].text);
+      if (decks.length > 1) status(`${statusEl.textContent} Other decks: ${decks.slice(1).map(d => d.name).join(', ')}.`);
+    } else status(`${s.name}: decklists now load from this game. ${s.credit ?? ''}`);
+  } catch (e) {
+    status(`Couldn't open that: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+/** Load a pack (a pack.json URL, or a zip's bytes) and put it out. */
+async function openPack(src: string | ArrayBuffer) {
+  status('Loading pack…');
+  try {
+    const pack = typeof src === 'string' ? await loadPackUrl(src) : await loadPackZip(src);
+    spawnPack(pack);
+    return pack;
+  } catch (e) {
+    status(`Pack failed: ${e instanceof Error ? e.message : e}`);
+    return null;
+  }
+}
+
+/**
+ * A pack on my side: decks right then left (as Magic's library and pile), pieces in a row in
+ * front of me, and anything big (a board) in the middle of the table. Alone, on a fresh table.
+ */
+function spawnPack(pack: Pack) {
   if (!sync?.peers().length && sync?.role !== 'guest') { newTable(); if (!TEST) spawnKit(); }
-  spawnDeck(defs, deck, DECK_X, false, true);
-  status('Hanafuda: 48 cards, shuffled, face-down on your right. Koi-koi deals 8 to each player and 8 face-up between you.');
+  pack.decks.forEach((d, i) => spawnDeck(pack.defs, d.keys, i % 2 ? -DECK_X : DECK_X, d.faceUp, d.shuffle));
+  const q = seatQuat(mySeat()).multiply(TABLE_BASE_Q).toArray() as Quat4;
+  let x = -0.28;
+  for (const { def, count } of pack.pieces) {
+    if (def.foot > 0.15) {
+      const [px, pz] = atMySeat(CENTER.x, CENTER.z);
+      ix.dispatch({ t: 'spawnPieces', def, n: 1, pos: [px, 0.0002, pz], quat: q, tabled: true });
+      continue;
+    }
+    for (let left = count; left > 0; left -= 8) {
+      const n = Math.min(8, left), pitch = def.foot * 1.15;
+      x += pitch * 1.5;
+      const [px, pz] = atMySeat(x, 0.12);
+      ix.dispatch({ t: 'spawnPieces', def, n, pos: [px, 0.0002, pz], quat: q, tabled: true });
+      x += pitch * 1.5 + 0.01;
+    }
+  }
+  const nCards = pack.decks.reduce((a, d) => a + d.keys.length, 0), nPieces = pack.pieces.reduce((a, p) => a + p.count, 0);
+  status(`${pack.name}: ${[nCards && `${nCards} cards`, nPieces && `${nPieces} pieces`].filter(Boolean).join(', ')}.` +
+    (pack.local && sync?.peers().length ? ' Its art is from a zip on this computer, so other players see blanks; host packs at a URL to share them.' : '') +
+    (pack.credit ? ` ${pack.credit}` : ''));
 }
 
 function restore() {
@@ -448,7 +514,27 @@ document.getElementById('load')!.addEventListener('click', () => {
   void loadDeck(deckText.value);
 });
 document.getElementById('fixture')!.addEventListener('click', loadFixture);
-document.getElementById('hanafuda')!.addEventListener('click', loadHanafuda);
+document.getElementById('hanafuda')!.addEventListener('click', () => void openPack(HANAFUDA));
+document.getElementById('sampler')!.addEventListener('click', () => void openPack(SAMPLER));
+document.getElementById('playingCards')!.addEventListener('click', () => void openUrl(PLAYING_CARDS));
+const sourceInput = document.getElementById('source') as HTMLInputElement;
+document.getElementById('openSource')!.addEventListener('click', () => void openUrl(sourceInput.value));
+sourceInput.addEventListener('keydown', e => { if (e.key === 'Enter') void openUrl(sourceInput.value); });
+const packFile = document.getElementById('packFile') as HTMLInputElement;
+document.getElementById('loadPack')!.addEventListener('click', () => packFile.click());
+packFile.addEventListener('change', async () => {
+  const f = packFile.files?.[0];
+  if (f) await openPack(await f.arrayBuffer());
+  packFile.value = '';
+});
+// A pack zip dropped anywhere on the page.
+addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+addEventListener('drop', async e => {
+  const f = e.dataTransfer?.files[0];
+  if (!f || !/\.zip$/i.test(f.name)) return;
+  e.preventDefault();
+  await openPack(await f.arrayBuffer());
+});
 document.getElementById('clear')!.addEventListener('click', () => {
   if (sync?.role === 'guest') { status('Only the host can clear the table.'); return; }
   newTable(); if (!TEST) spawnKit(); status('Empty table.');
@@ -659,7 +745,7 @@ renderer.setAnimationLoop((t, frame) => {
 function summary() {
   return {
     decklets: Object.values(state.decklets).map(d => ({
-      id: d.id, n: d.cards.length, faceUp: d.faceUp, tapped: d.tapped, tabled: d.tabled, layout: d.layout.kind, w: d.layout.kind === 'grid' ? d.layout.w : 0,
+      id: d.id, kind: d.kind, n: d.cards.length, faceUp: d.faceUp, tapped: d.tapped, tabled: d.tabled, layout: d.layout.kind, w: d.layout.kind === 'grid' ? d.layout.w : 0,
       pos: d.pos.map(v => Math.round(v * 1000) / 1000), heldBy: ix.heldBy(d.id),
       top: state.defs[state.cards[d.cards[0]]?.def]?.name, order: d.cards.join(','),
       faces: d.cards.map(c => state.cards[c].face),
@@ -739,10 +825,15 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   }),
   dispatch: (op: Op) => ix.dispatch(op),
   physics: () => physicsReady(),
-  loadHanafuda: () => loadHanafuda(),
-  hanafudaKeys: () => hanafudaDeck().deck,
+  openUrl: async (url: string) => { await openUrl(url); return { source: source.id, status: statusEl.textContent }; },
+  cgsCards: async (url: string) => (await (await cgsSource(url)).cards()).slice(0, 3),
+  openPack: async (src: string) => { const p = await openPack(src); return p && { name: p.name, decks: p.decks.length, keys: p.decks[0]?.keys ?? [], pieces: p.pieces.map(x => ({ key: x.def.key, foot: x.def.foot, h: x.def.h, flip: x.def.flip, count: x.count })) }; },
+  openPackZip: async (b64: string) => { const p = await openPack(Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer); return p && { name: p.name, local: p.local, keys: p.decks[0]?.keys ?? [] }; },
   loads: () => ({ ...tex.loads }),
   decklet: (id: string) => structuredClone(state.decklets[id] ?? null),
+  pieceDef: (key: string) => structuredClone(state.pieces?.[key] ?? null),
+  /** World-space quaternion of each piece/die mesh in a dice decklet (to check looks). */
+  pieceLooks: (id: string) => view.itemMeshes(id).map(m => (m.children[0] ?? m).getWorldQuaternion(new THREE.Quaternion()).toArray().map(v => Math.round(v * 1000) / 1000)),
   restMismatch: () => restMismatch(),
   tablePose: () => ({ pos: userRoot.position.toArray(), yaw: userRoot.rotation.y, ghost: ghost.visible ? { pos: ghost.position.toArray(), yaw: ghost.rotation.y } : null }),
   stroke: () => ix.stroke,
@@ -777,6 +868,8 @@ if (TEST) {
   joinOnline(joinCode);
 } else if (params.has('room') && !params.has('host')) {
   localRoom(params.get('room')!, false);
+} else if (params.has('pack') || params.has('game')) {
+  void openUrl(params.get('pack') ?? params.get('game')!);
 } else if (!restore()) {
   if (params.has('offline')) loadFixture();
   else void loadDeck(deckText.value);
