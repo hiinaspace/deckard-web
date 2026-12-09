@@ -178,8 +178,22 @@ function backCanvas() {
 
 const IMAGE_CACHE = 'deckard-card-images-v1';
 
+/** An SVG blob as a drawable image (createImageBitmap can't decode SVG); it rasterizes at draw size. */
+async function svgImage(blob: Blob): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    // decode() has the pixels' source; the element keeps working after the URL goes.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 /** Fetch an image through the Cache API (when the page is a secure context) and decode it. */
-async function fetchImage(url: string): Promise<{ img: ImageBitmap; cached: boolean }> {
+async function fetchImage(url: string): Promise<{ img: ImageBitmap | HTMLImageElement; cached: boolean }> {
   const store = 'caches' in self ? await caches.open(IMAGE_CACHE).catch(() => null) : null;
   let res = await store?.match(url);
   const cached = !!res;
@@ -188,7 +202,9 @@ async function fetchImage(url: string): Promise<{ img: ImageBitmap; cached: bool
     if (!res.ok) throw new Error(`${res.status}`);
     if (store) await store.put(url, res.clone()).catch(() => {});
   }
-  return { img: await createImageBitmap(await res.blob()), cached };
+  const blob = await res.blob();
+  if (blob.type.includes('svg') || url.endsWith('.svg')) return { img: await svgImage(blob), cached };
+  return { img: await createImageBitmap(blob), cached };
 }
 
 /** Mip LOD bias for card faces (negative = sharper); shared by every card material. */
@@ -283,8 +299,17 @@ export class Textures {
         // Same texture size and orientation, just new pixels.
         const g = canvas.getContext('2d')!;
         g.setTransform(1, 0, 0, 1, 0, 0); // the placeholder drawing may have left a scale on this context
-        g.drawImage(img, 0, 0, canvas.width, canvas.height);
-        img.close();
+        // Art of another shape (hanafuda are narrower than Magic cards) is centred on black
+        // rather than stretched; within 3% it just fills.
+        const iw = img.width || canvas.width, ih = img.height || canvas.height;
+        const cw = canvas.width, ch = canvas.height;
+        if (Math.abs(iw / ih - cw / ch) / (cw / ch) < 0.03) g.drawImage(img, 0, 0, cw, ch);
+        else {
+          const k = Math.min(cw / iw, ch / ih), w = iw * k, h = ih * k;
+          g.fillStyle = '#121212'; g.fillRect(0, 0, cw, ch);
+          g.drawImage(img, (cw - w) / 2, (ch - h) / 2, w, h);
+        }
+        if ('close' in img) img.close();
         tex.needsUpdate = true;
         if (cached) this.loads.cached++;
       })
