@@ -15,6 +15,7 @@ import { DebugView, type LogEntry } from './debug';
 import { WristMenu } from './menu';
 import { Sound, type SoundKind } from './sound';
 import { Avatars } from './net/avatars';
+import { hanafudaDeck } from './packs/hanafuda';
 import { physicsReady, preloadPhysics, restMismatch } from './dicesim';
 import { localLinks } from './net/link';
 import { Mirror, poseOf } from './net/mirror';
@@ -143,6 +144,7 @@ const menu = new WristMenu([
   { label: () => 'Preview +', act: () => sizes.nudge('preview', 0.1) },
   { label: () => 'Load decklist', act: () => void loadDeck(deckText.value) },
   { label: () => 'Offline deck', act: () => loadFixture() },
+  { label: () => 'Hanafuda', act: () => loadHanafuda() },
   {
     label: () => (clearIsArmed() ? 'Press again to clear' : 'Clear table'),
     act: () => {
@@ -421,6 +423,14 @@ async function loadDeck(text: string) {
   }
 }
 
+/** A shuffled hanafuda deck (koi-koi), face-down on my right; alone, on a fresh table. */
+function loadHanafuda() {
+  const { defs, deck } = hanafudaDeck();
+  if (!sync?.peers().length && sync?.role !== 'guest') { newTable(); if (!TEST) spawnKit(); }
+  spawnDeck(defs, deck, DECK_X, false, true);
+  status('Hanafuda: 48 cards, shuffled, face-down on your right. Koi-koi deals 8 to each player and 8 face-up between you.');
+}
+
 function restore() {
   try {
     const s = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as TableState | null;
@@ -438,6 +448,7 @@ document.getElementById('load')!.addEventListener('click', () => {
   void loadDeck(deckText.value);
 });
 document.getElementById('fixture')!.addEventListener('click', loadFixture);
+document.getElementById('hanafuda')!.addEventListener('click', loadHanafuda);
 document.getElementById('clear')!.addEventListener('click', () => {
   if (sync?.role === 'guest') { status('Only the host can clear the table.'); return; }
   newTable(); if (!TEST) spawnKit(); status('Empty table.');
@@ -728,6 +739,9 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
   }),
   dispatch: (op: Op) => ix.dispatch(op),
   physics: () => physicsReady(),
+  loadHanafuda: () => loadHanafuda(),
+  hanafudaKeys: () => hanafudaDeck().deck,
+  loads: () => ({ ...tex.loads }),
   restMismatch: () => restMismatch(),
   tablePose: () => ({ pos: userRoot.position.toArray(), yaw: userRoot.rotation.y, ghost: ghost.visible ? { pos: ghost.position.toArray(), yaw: ghost.rotation.y } : null }),
   stroke: () => ix.stroke,

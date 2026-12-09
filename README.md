@@ -70,3 +70,6 @@ Card data and images © Wizards of the Coast, via [Scryfall](https://scryfall.co
 with or endorsed by either. Code is public domain (Unlicense).
 
 Table, playmat and floor textures are CC0 from Poly Haven; see `public/textures/LICENSE.md`.
+
+Hanafuda art (the *Hanafuda* button: a 48-card deck for koi-koi) is the Wikimedia Commons SVG set
+by Louie Mantia, すけじょ and Spenĉjo, CC BY-SA 4.0; see `public/packs/hanafuda/LICENSE.md`.

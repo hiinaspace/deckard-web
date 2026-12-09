@@ -133,3 +133,24 @@ test('mirror match', async ({ page }) => {
   await d('head', [0, 0.5, 0.95]); await frames(2);
   await page.screenshot({ path: 'shots/10-mirror-match.png' });
 });
+
+test('hanafuda', async ({ page }) => {
+  await page.goto('/?test');
+  await page.waitForFunction(() => '__deckard' in window);
+  const d = (fn: string, ...a: unknown[]) => page.evaluate(([fn, a]) => (window as any).__deckard[fn as string](...(a as unknown[])), [fn, a] as const);
+  await page.evaluate(() => document.getElementById('panel')!.classList.add('collapsed'));
+  await d('loadHanafuda');
+  // Eight face-up between the players, spread in a row (the koi-koi field), from the same art.
+  const keys = await d('hanafudaKeys') as string[];
+  const field = keys.filter((_, i) => i % 6 === 0);
+  const r = await d('dispatch', { t: 'spawn', defs: [], deck: field, faceUp: true, pos: [0, 0.0002, -0.12], quat: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], tabled: true }) as { created?: string };
+  await d('dispatch', { t: 'setLayout', d: r.created, layout: { kind: 'grid', w: 0.62, h: 0.1 } });
+  await page.waitForFunction(() => { const l = (window as any).__deckard.loads(); return l.started > 0 && l.done === l.started; }, null, { timeout: 20_000 });
+  await d('hand', 'right', { tip: [0.45, 0.3, 0.4] });
+  await d('hand', 'left', { tip: [-0.45, 0.3, 0.4] });
+  for (let i = 0; i < 10; i++) await d('frames', 8);
+  await page.screenshot({ path: 'shots/11-hanafuda.png' });
+  await d('hand', 'right', { tip: [0.08, 0.02, -0.12] });
+  for (let i = 0; i < 10; i++) await d('frames', 8);
+  await page.screenshot({ path: 'shots/11b-hanafuda-preview.png' });
+});
