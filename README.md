@@ -79,6 +79,7 @@ Besides Magic decklists (Scryfall), Deckard opens:
   Built in: *Hanafuda* (48 cards for koi-koi) and *Checkers* (a board, men and pawns).
 - **Card Game Simulator games** (`cgs.json`): another game's cards, images and decks from its own
   site. *Playing cards* opens CGS's standard deck.
+- **Cockatrice files**: decks (`.cod`) and card lists (`cards.xml`); see `docs/packs.md`.
 
 Hanafuda art is the Wikimedia Commons SVG set by Louie Mantia, すけじょ and Spenĉjo, CC BY-SA 4.0;
 see `public/packs/hanafuda/LICENSE.md`. The sampler's meshes come from `tools/make-sampler.py`.

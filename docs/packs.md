@@ -69,3 +69,21 @@ standard deck. Read: `allCardsUrl` (GET, or POST with `allCardsUrlPostBodyConten
 (with `{cardId}`, `{cardName}`, `{cardSet}`, `{cardImageFileType}` or any card property path),
 `cardBackImageUrl`, `cardSize` and `deckUrls` (text decks). Not read yet: cards listed only in
 `allSetsUrl`, zipped or wrapped card lists, request headers, per-card backs, decks in other formats.
+
+## Cockatrice decks and card lists
+
+[Cockatrice](https://github.com/Cockatrice/Cockatrice) files open with **Load pack…** or by dropping
+them on the page, one at a time. A card list also opens by URL in the same box as above (its server
+must allow cross-origin requests). Both are read as UTF-8.
+
+- **Decks (`.cod`)**: the `main` zone loads from the current card source, as if typed into
+  **Load decklist**, with each card's printing when the file gives a set and collector number.
+  Sideboard, maybeboard and token cards stay out; the status line counts them. Not read: the deck's
+  name, comments, tags, format, banner and playmat cards, and sideboard plans.
+- **Card lists (`cards.xml`, versions 3 and 4)**: the list becomes the source for **Load decklist**
+  and `.cod` decks; nothing goes on the table. Read: each card's `name`, and its `set` entries'
+  `picurl` (or `picURL`). A card in several sets is one card, with the first `http(s)` picture;
+  relative picture URLs work only when the list was opened by URL. A card with no picture shows its
+  name. Names match whatever their case. Not read: rules text and properties, set details,
+  `related` cards (so two-faced cards are separate cards), localized names, `uuid`/`muid` (Cockatrice
+  can look pictures up from those; Deckard doesn't), and sideways or upside-down layouts.

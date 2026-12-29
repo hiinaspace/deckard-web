@@ -4,7 +4,8 @@ import type { CardDef } from './table';
 // Where a decklist's cards come from. Scryfall (Magic) is built in; any Card Game Simulator game
 // file (cgs.json, https://github.com/finol-digital/FinolDigital.Cgs.Json) adds another game
 // declaratively: where to fetch its card list, how to build image URLs, its back, card size and
-// ready-made decks. Cards and images load from the game's own site, never rehosted.
+// ready-made decks. Cards and images load from the game's own site, never rehosted. Cockatrice card
+// lists (cards.xml) are a third kind, in cockatrice.ts.
 
 export interface Resolved { defs: CardDef[]; deck: string[]; missing: string[] }
 
@@ -25,6 +26,18 @@ export const scryfall: CardSource = {
   resolve: (lines, status) => resolveDeck(lines, status),
   decks: async () => [],
 };
+
+/** Resolve decklist lines against cards already in hand. */
+export function resolveByName(lines: DeckLine[], find: (l: DeckLine) => CardDef | undefined): Resolved {
+  const used = new Map<string, CardDef>(), deck: string[] = [], missing: string[] = [];
+  for (const l of lines) {
+    const d = find(l);
+    if (!d) { missing.push(l.name); continue; }
+    used.set(d.key, d);
+    for (let i = 0; i < l.count; i++) deck.push(d.key);
+  }
+  return { defs: [...used.values()], deck, missing };
+}
 
 // ---- Card Game Simulator --------------------------------------------------------------
 
@@ -92,11 +105,14 @@ function fillTemplate(t: string, card: Json, g: CgsGame, id: string, name: strin
   });
 }
 
-async function fetchJson(url: string, body?: string): Promise<unknown> {
-  const res = await fetch(url, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+async function fetchOk(url: string, init?: RequestInit) {
+  const res = await fetch(url, init);
   if (!res.ok) throw new Error(`${res.status} from ${new URL(url).host}`);
-  return res.json();
+  return res;
 }
+export const fetchText = async (url: string) => (await fetchOk(url)).text();
+const fetchJson = async (url: string, body?: string): Promise<unknown> =>
+  (await fetchOk(url, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })).json();
 
 /** A CGS game as a card source. `src`: the cgs.json URL (or the parsed game, for tests). */
 export async function cgsSource(src: string | CgsGame, base = location.href): Promise<CardSource & { game: CgsGame; cards: () => Promise<CardDef[]> }> {
@@ -166,14 +182,7 @@ export async function cgsSource(src: string | CgsGame, base = location.href): Pr
       const defs = await loadAll(status);
       const byName = new Map<string, CardDef>(), byId = new Map<string, CardDef>();
       for (const d of defs) { byId.set(d.key.slice(`cgs:${slug}:`.length).toLowerCase(), d); if (!byName.has(d.name.toLowerCase())) byName.set(d.name.toLowerCase(), d); }
-      const used = new Map<string, CardDef>(), deck: string[] = [], missing: string[] = [];
-      for (const l of lines) {
-        const d = byName.get(l.name.toLowerCase()) ?? byId.get(l.name.toLowerCase());
-        if (!d) { missing.push(l.name); continue; }
-        used.set(d.key, d);
-        for (let i = 0; i < l.count; i++) deck.push(d.key);
-      }
-      return { defs: [...used.values()], deck, missing };
+      return resolveByName(lines, l => byName.get(l.name.toLowerCase()) ?? byId.get(l.name.toLowerCase()));
     },
     async decks() {
       const out: { name: string; text: string }[] = [];

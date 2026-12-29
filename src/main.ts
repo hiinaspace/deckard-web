@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { floorMaterial } from './surfaces';
 import { QuadPreview } from './xrlayer';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { cardBias, cardSS, fixtureDecks, parseDeck, SAMPLE_DECK, Textures } from './cards';
+import { cardBias, cardSS, fixtureDecks, parseDeck, SAMPLE_DECK, Textures, type DeckLine } from './cards';
+import { cockatriceSource, deckLinesText, leftOut, parseCod } from './cockatrice';
 import { CENTER, DECK_X, MAT, setCardScale } from './dims';
 import { FlatInput } from './flat';
 import { HANDS, ScriptInput, XRInput, type HandName, type InputBackend, type InputFrame } from './input';
@@ -16,7 +17,7 @@ import { WristMenu } from './menu';
 import { Sound, type SoundKind } from './sound';
 import { Avatars } from './net/avatars';
 import { loadPackUrl, loadPackZip, type Pack } from './packs/pack';
-import { cgsSource, scryfall, type CardSource } from './sources';
+import { cgsSource, fetchText, scryfall, type CgsGame, type CardSource } from './sources';
 import { physicsReady, preloadPhysics, restMismatch } from './dicesim';
 import { localLinks } from './net/link';
 import { Mirror, poseOf } from './net/mirror';
@@ -410,16 +411,18 @@ function loadFixture() {
   status('Loaded the offline fixture: a face-down library (right) and a face-up pile (left).');
 }
 
-async function loadDeck(text: string) {
-  const lines = parseDeck(text);
+const loadDeck = (text: string) => loadLines(parseDeck(text));
+
+/** Put a deck out from the current card source. `note` goes on the status, after what was found. */
+async function loadLines(lines: DeckLine[], note = '') {
   if (!lines.length) { status('No cards in that list.'); return; }
   try {
     const { defs, deck, missing } = await source.resolve(lines, status);
-    if (!deck.length) { status(`Nothing found. Missing: ${missing.join(', ')}`); return; }
+    if (!deck.length) { status(`Nothing found. Missing: ${missing.join(', ')}${note}`); return; }
     // At a shared table a deck joins it; alone, it replaces the table.
     if (!sync?.peers().length && sync?.role !== 'guest') { newTable(); spawnKit(); }
     spawnDeck(defs, deck, DECK_X, false, true);
-    status(`Loaded ${deck.length} ${source.name} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}. Library is face-down on the right.${source.credit && source !== scryfall ? ` ${source.credit}` : ''}`);
+    status(`Loaded ${deck.length} ${source.name} cards${missing.length ? `; not found: ${missing.join(', ')}` : ''}${note}. Library is face-down on the right.${source.credit && source !== scryfall ? ` ${source.credit}` : ''}`);
   } catch (error) {
     status(`Deck load failed: ${error}`);
   }
@@ -428,30 +431,60 @@ async function loadDeck(text: string) {
 const HANAFUDA = 'packs/hanafuda/pack.json', SAMPLER = 'packs/sampler/pack.json';
 const PLAYING_CARDS = 'https://www.cardgamesimulator.com/games/Standard/cgs.json';
 
-/** Where "Load decklist" finds cards: Scryfall, or a Card Game Simulator game opened by URL. */
+/** Where "Load decklist" finds cards: Scryfall, a Card Game Simulator game or a Cockatrice card list. */
 let source: CardSource = scryfall;
+
+/** Change the card source; the box shows its URL, or its name when it came from a file. */
+function setSource(s: CardSource, url = '') {
+  source = s;
+  sourceInput.value = url;
+  sourceInput.placeholder = s === scryfall || url ? SOURCE_HINT : `Cards from: ${s.name} (a file). Open with this box empty for Scryfall`;
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Open a file from the file button or dropped on the page: a pack .zip, a Cockatrice .cod deck or cards.xml. */
+async function openFile(f: File) {
+  if (/\.zip$/i.test(f.name)) { await openPack(await f.arrayBuffer()); return; }
+  try {
+    const xml = await f.text();
+    if (/\.cod$/i.test(f.name)) {
+      const deck = parseCod(xml);
+      deckText.value = deckLinesText(deck.lines);
+      await loadLines(deck.lines, leftOut(deck));
+    } else {
+      setSource(cockatriceSource(xml, f.name));
+      status(`${source.name}: decklists now load from this card list.`);
+    }
+  } catch (e) {
+    status(`Couldn't open ${f.name}: ${message(e)}.`);
+  }
+}
 
 /**
  * Open a URL: a Deckard pack.json goes on the table; a Card Game Simulator game (cgs.json)
- * becomes the card source for decklists, and its first ready-made deck is loaded.
+ * becomes the card source for decklists, and its first ready-made deck is loaded; a Cockatrice
+ * card list (XML) becomes the card source.
  */
 async function openUrl(url: string) {
   url = url.trim();
-  if (!url || /^scryfall$/i.test(url)) { source = scryfall; sourceInput.value = ''; status('Decklists load Magic cards from Scryfall.'); return; }
+  if (!url || /^scryfall$/i.test(url)) { setSource(scryfall); status('Decklists load Magic cards from Scryfall.'); return; }
   if (/pack\.json(\?|#|$)/i.test(url)) { await openPack(url); return; }
   status('Opening game…');
   try {
-    const s = await cgsSource(url);
-    source = s;
-    sourceInput.value = url;
+    const abs = new URL(url, location.href).href, text = await fetchText(abs);
+    // Told apart by content: a card list's URL needn't end in .xml.
+    const xml = /^\uFEFF?\s*</.test(text) || /\.xml$/i.test(new URL(abs).pathname);
+    const s = xml ? cockatriceSource(text, abs) : await cgsSource(JSON.parse(text) as CgsGame, abs);
+    setSource(s, url);
     const decks = await s.decks();
     if (decks.length) {
       deckText.value = decks[0].text;
       await loadDeck(decks[0].text);
       if (decks.length > 1) status(`${statusEl.textContent} Other decks: ${decks.slice(1).map(d => d.name).join(', ')}.`);
-    } else status(`${s.name}: decklists now load from this game. ${s.credit ?? ''}`);
+    } else status(`${s.name}: decklists now load from this ${xml ? 'card list' : 'game'}. ${s.credit ?? ''}`);
   } catch (e) {
-    status(`Couldn't open that: ${e instanceof Error ? e.message : e}`);
+    status(`Couldn't open that: ${message(e)}`);
   }
 }
 
@@ -463,7 +496,7 @@ async function openPack(src: string | ArrayBuffer) {
     spawnPack(pack);
     return pack;
   } catch (e) {
-    status(`Pack failed: ${e instanceof Error ? e.message : e}`);
+    status(`Pack failed: ${message(e)}`);
     return null;
   }
 }
@@ -518,22 +551,23 @@ document.getElementById('hanafuda')!.addEventListener('click', () => void openPa
 document.getElementById('sampler')!.addEventListener('click', () => void openPack(SAMPLER));
 document.getElementById('playingCards')!.addEventListener('click', () => void openUrl(PLAYING_CARDS));
 const sourceInput = document.getElementById('source') as HTMLInputElement;
+const SOURCE_HINT = sourceInput.placeholder;
 document.getElementById('openSource')!.addEventListener('click', () => void openUrl(sourceInput.value));
 sourceInput.addEventListener('keydown', e => { if (e.key === 'Enter') void openUrl(sourceInput.value); });
 const packFile = document.getElementById('packFile') as HTMLInputElement;
 document.getElementById('loadPack')!.addEventListener('click', () => packFile.click());
 packFile.addEventListener('change', async () => {
   const f = packFile.files?.[0];
-  if (f) await openPack(await f.arrayBuffer());
+  if (f) await openFile(f);
   packFile.value = '';
 });
-// A pack zip dropped anywhere on the page.
+// A pack zip, .cod deck or cards.xml dropped anywhere on the page.
 addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
 addEventListener('drop', async e => {
   const f = e.dataTransfer?.files[0];
-  if (!f || !/\.zip$/i.test(f.name)) return;
+  if (!f || !/\.(zip|cod|xml)$/i.test(f.name)) return;
   e.preventDefault();
-  await openPack(await f.arrayBuffer());
+  await openFile(f);
 });
 document.getElementById('clear')!.addEventListener('click', () => {
   if (sync?.role === 'guest') { status('Only the host can clear the table.'); return; }
@@ -823,6 +857,7 @@ interface ScriptHand { tip?: [number, number, number]; trigger?: boolean; grip?:
     owners: Object.fromEntries(Object.values(state.decklets).filter(d => d.cards.length).map(d => [d.id, state.cards[d.cards[0]].owner ?? 0])),
     mirrorHeld: mirror ? HANDS.map(n => mirror!.ix.hands[n].held?.d ?? null) : null,
   }),
+  state: () => structuredClone(state),
   dispatch: (op: Op) => ix.dispatch(op),
   physics: () => physicsReady(),
   openUrl: async (url: string) => { await openUrl(url); return { source: source.id, status: statusEl.textContent }; },
