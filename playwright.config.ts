@@ -6,6 +6,9 @@ const url = `http://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: './tests',
   workers: 1,
+  // Drawn in software (no GPU) the longer gesture tests take well over Playwright's default 30 s.
+  // A passing test returns as soon as it is done, so this costs a fast machine nothing.
+  timeout: 90_000,
   use: {
     viewport: { width: 1280, height: 800 },
     baseURL: url,

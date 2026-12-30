@@ -5,6 +5,11 @@ interface Net { role: string | null; seat: number; peers: number[]; avatars: num
 
 const LIB: V3 = [0.225, 0.03, 0.04];
 
+// Nothing here looks at pixels, and each tab redraws continuously. Drawn in software at the full
+// viewport a frame takes ~0.3 s, and two tabs then overrun the 8 s WebRTC attempt timer in
+// src/net/link.ts, which drops the connection and starts over every time.
+test.use({ viewport: { width: 320, height: 200 } });
+
 async function boot(page: Page, fixture = true) {
   await page.goto('/?test&offline');
   await page.waitForFunction(() => '__deckard' in window);
@@ -63,26 +68,27 @@ test('mirror match: the clone across the table gets copies of your decks and dra
 test('with lag, a guest predicts its own ops and they settle when the host confirms them', async ({ page }) => {
   const t = await boot(page);
   await t.d('mirror', 120);
-  await page.waitForTimeout(400);
-  await t.frames(2);
-  await page.waitForTimeout(400);
-  const s0 = await t.frames(1);
-  const net0 = await t.net();
-  expect(s0.decklets.filter(x => net0.owners[x.id] === 1)).toHaveLength(2);
+  // Wait for the lagged messages themselves: a busy page delivers their timers late.
+  const theirs = async () => {
+    const s = await t.frames(1);
+    const net = await t.net();
+    return s.decklets.filter(x => net.owners[x.id] === 1).length;
+  };
+  await expect.poll(theirs).toBe(2);
   await t.hand('right', { tip: LIB }); await t.hand('left', { tip: [-0.4, 0.3, 0.3] }); await t.frames(40);
   await t.hand('right', { trigger: true }); await t.frames(5);
   await t.hand('right', { tip: [0.225, 0.2, 0.1] }); await t.frames(20);
   // The clone holds its card at once, before the host has seen the draw.
-  let net = await t.net();
+  const net = await t.net();
   expect(net.mirrorHeld![1]).toBeTruthy();
-  await page.waitForTimeout(500);
-  await t.frames(2);
-  net = await t.net();
-  expect(net.remoteHeld['1']).toContain(net.mirrorHeld![1]);
+  await expect.poll(async () => {
+    await t.frames(2);
+    const n = await t.net();
+    return n.remoteHeld['1']?.includes(n.mirrorHeld![1]!) ?? false;
+  }).toBe(true);
 });
 
 test('two tabs share a table over a WebRTC data channel (same-browser room)', async ({ page, context }) => {
-  test.setTimeout(60_000);
   const a = await boot(page);
   await a.d('localRoom', 'r-test', true);
   const pageB = await context.newPage();
